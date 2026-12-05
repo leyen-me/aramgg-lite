@@ -79,6 +79,37 @@ cargo test
 
 > `tests/fixtures/` 和 `resources/augments.json` 来自原项目，仅用于本地回归和个人使用；如果要公开分发这个精简版，请先确认原项目的数据/截图使用条款，或替换成自己的素材。
 
+## 数据自动更新
+
+启动时先加载本地数据，保证秒开；随后后台请求 ARAMGG 公开数据接口：
+
+```text
+GET https://data.dtodo.cn/api/client/v1/config
+GET <manifest> -> augments.json
+```
+
+发现 `dataVersion` 比本地新时：
+
+1. 下载 `augments.json`；
+2. 校验文件大小和 SHA-256；
+3. 写入 `%LOCALAPPDATA%\aramgg-lite\versions\<dataVersion>\augments.json`；
+4. 在当前进程内热切换到新数据。
+
+不需要 API Key。网络失败时继续使用本地/内置数据，下次启动再重试。
+
+```powershell
+# 查看当前生效的数据版本
+.\aramgg-lite.exe data-info
+
+# 手动检查并更新一次
+.\aramgg-lite.exe update-data
+
+# 临时关闭自动更新
+$env:ARAMGG_DISABLE_DATA_UPDATE = '1'
+```
+
+当前只自动更新海克斯数据（`augments.json`，约 450KB）；英雄、装备和英雄专属 shard 还没有接入。
+
 ## 数据与模型
 
 - `resources/ocr/rec.onnx`、`rec.yml`：来自 PaddleOCR `PP-OCRv5_mobile_rec`，Apache-2.0。

@@ -88,6 +88,8 @@ fn main() -> Result<()> {
             let path = args.get(1).context("usage: aramgg-lite layouts <image>")?;
             run_layouts(PathBuf::from(path))
         }
+        Some("data-info") => run_data_info(),
+        Some("update-data") => run_update_data(),
         Some("capture-window") => {
             let needle = args
                 .get(1)
@@ -344,6 +346,37 @@ fn run_layouts(path: PathBuf) -> Result<()> {
             activity.weak_regions,
             bright_sum
         );
+    }
+    Ok(())
+}
+
+fn run_data_info() -> Result<()> {
+    let resources = resources_dir()?;
+    let data_dir = data::data_dir();
+    let table = data::load_best(&resources, &data_dir)?;
+    println!(
+        "version={:?} patch={:?} locale={:?} augments={}",
+        table.data_version,
+        table.game_patch,
+        table.locale,
+        table.len()
+    );
+    println!("data_dir={}", data_dir.display());
+    Ok(())
+}
+
+fn run_update_data() -> Result<()> {
+    let resources = resources_dir()?;
+    let data_dir = data::data_dir();
+    let current = data::load_best(&resources, &data_dir)?;
+    println!("current version={:?}", current.data_version);
+    match data::update_once(current.data_version.as_deref(), &data_dir)? {
+        Some(table) => println!(
+            "updated version={:?} augments={}",
+            table.data_version,
+            table.len()
+        ),
+        None => println!("already up to date"),
     }
     Ok(())
 }

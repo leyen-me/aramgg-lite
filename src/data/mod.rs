@@ -1,6 +1,13 @@
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::Sender;
+use std::time::Duration;
+
+const DEFAULT_DATA_ORIGIN: &str = "https://data.dtodo.cn";
+const DATA_API_PREFIX: &str = "/api/client/v1";
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -35,28 +42,51 @@ pub struct Augment {
     pub stats: Option<AugmentStats>,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct AugmentFile {
     data: Vec<Augment>,
+    #[serde(default)]
+    data_version: Option<String>,
+    #[serde(default)]
+    game_patch: Option<String>,
+    #[serde(default)]
+    locale: Option<String>,
 }
 
+#[derive(Debug, Clone)]
 pub struct AugmentTable {
     pub augments: Vec<Augment>,
+    pub data_version: Option<String>,
+    pub game_patch: Option<String>,
+    pub locale: Option<String>,
 }
 
 impl AugmentTable {
     pub fn load(path: impl AsRef<Path>) -> Result<Self> {
         let text = std::fs::read_to_string(path.as_ref())
             .with_context(|| format!("failed to read {}", path.as_ref().display()))?;
-        let file: AugmentFile = serde_json::from_str(&text)
-            .with_context(|| format!("failed to parse {}", path.as_ref().display()))?;
+        Self::from_json_text(&text)
+    }
+
+    pub fn from_json_text(text: &str) -> Result<Self> {
+        let file: AugmentFile =
+            serde_json::from_str(text).context("failed to parse augment data JSON")?;
         Ok(Self {
             augments: file.data,
+            data_version: file.data_version,
+            game_patch: file.game_patch,
+            locale: file.locale,
         })
     }
 
     pub fn from_augments(augments: Vec<Augment>) -> Self {
-        Self { augments }
+        Self {
+            augments,
+            data_version: None,
+            game_patch: None,
+            locale: None,
+        }
     }
 
     pub fn get(&self, index: usize) -> &Augment {
@@ -66,4 +96,285 @@ impl AugmentTable {
     pub fn len(&self) -> usize {
         self.augments.len()
     }
+}
+
+/// Writable location for downloaded client data. The install directory may be
+/// read-only, so keep mutable cache files under the user's local app data.
+pub fn data_dir() -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Ok(local) = std::env::var("LOCALAPPDATA")
+            && !local.trim().is_empty()
+        {
+            return PathBuf::from(local).join("aramgg-lite");
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        if let Ok(xdg) = std::env::var("XDG_DATA_HOME")
+            && !xdg.trim().is_empty()
+        {
+            return PathBuf::from(xdg).join("aramgg-lite");
+        }
+        if let Ok(home) = std::env::var("HOME")
+            && !home.trim().is_empty()
+        {
+            return PathBuf::from(home).join(".local/share/aramgg-lite");
+        }
+    }
+    std::env::temp_dir().join("aramgg-lite")
+}
+
+/// Load the newest complete cached version, falling back to the bundled file.
+pub fn load_best(resources_dir: &Path, data_dir: &Path) -> Result<AugmentTable> {
+    let bundled = AugmentTable::load(resources_dir.join("augments.json"))?;
+    let versions_dir = data_dir.join("versions");
+    let mut candidates: Vec<(Vec<u64>, PathBuf)> = Vec::new();
+    if let Ok(entries) = fs::read_dir(&versions_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let file = path.join("augments.json");
+            if !file.is_file() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            candidates.push((version_key(&name), file));
+        }
+    }
+    candidates.sort_by(|a, b| b.0.cmp(&a.0));
+
+    for (_, file) in candidates {
+        let Ok(cached) = AugmentTable::load(&file) else {
+            continue;
+        };
+        let Some(cached_version) = cached.data_version.as_deref() else {
+            continue;
+        };
+        if version_is_newer(cached_version, bundled.data_version.as_deref()) {
+            return Ok(cached);
+        }
+    }
+    Ok(bundled)
+}
+
+/// Check the public client-data API in the background and activate a newer
+/// augments.json when one is available.
+pub fn spawn_updater(
+    sender: Sender<AugmentTable>,
+    current_version: Option<String>,
+    data_dir: PathBuf,
+) {
+    std::thread::spawn(move || {
+        if std::env::var("ARAMGG_DISABLE_DATA_UPDATE").ok().as_deref() == Some("1") {
+            return;
+        }
+        for attempt in 0..2 {
+            match update_once(current_version.as_deref(), &data_dir) {
+                Ok(Some(table)) => {
+                    let _ = sender.send(table);
+                    return;
+                }
+                Ok(None) => return,
+                Err(error) => {
+                    crate::logging::write(&format!(
+                        "[data] update attempt {} failed: {error:#}",
+                        attempt + 1
+                    ));
+                    std::thread::sleep(Duration::from_secs(5));
+                }
+            }
+        }
+    });
+}
+
+pub fn update_once(current_version: Option<&str>, data_dir: &Path) -> Result<Option<AugmentTable>> {
+    if std::env::var("ARAMGG_DISABLE_DATA_UPDATE").ok().as_deref() == Some("1") {
+        return Ok(None);
+    }
+
+    let origin =
+        std::env::var("ARAMGG_DATA_API_ORIGIN").unwrap_or_else(|_| DEFAULT_DATA_ORIGIN.to_string());
+    let origin = origin.trim_end_matches('/').to_string();
+    ensure_trusted_origin(&origin)?;
+
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .context("failed to build data API client")?;
+
+    let config_url = format!("{origin}{DATA_API_PREFIX}/config");
+    let config: RemoteConfig = client
+        .get(&config_url)
+        .header("accept", "application/json")
+        .send()
+        .context("data config request failed")?
+        .error_for_status()
+        .context("data config returned an error")?
+        .json()
+        .context("failed to parse data config")?;
+
+    if let Some(locale) = config.locale.as_deref()
+        && locale != "zh-CN"
+    {
+        crate::logging::write(&format!(
+            "[data] remote config locale {locale} is not zh-CN; keeping local data"
+        ));
+        return Ok(None);
+    }
+
+    if !version_is_newer(&config.data_version, current_version) {
+        crate::logging::write(&format!("[data] up to date ({})", config.data_version));
+        return Ok(None);
+    }
+    crate::logging::write(&format!(
+        "[data] remote {} (local {})",
+        config.data_version,
+        current_version.unwrap_or("none")
+    ));
+
+    let manifest_path = config.manifest.clone().unwrap_or_else(|| {
+        format!(
+            "{DATA_API_PREFIX}/data/{}/manifest.json",
+            config.data_version
+        )
+    });
+    let manifest_url = resolve_url(&origin, &manifest_path)?;
+    let manifest: RemoteManifest = client
+        .get(manifest_url)
+        .header("accept", "application/json")
+        .send()
+        .context("data manifest request failed")?
+        .error_for_status()
+        .context("data manifest returned an error")?
+        .json()
+        .context("failed to parse data manifest")?;
+
+    let file = manifest
+        .files
+        .iter()
+        .find(|file| file.path == "augments.json")
+        .ok_or_else(|| anyhow!("manifest does not contain augments.json"))?;
+    let url = resolve_url(&origin, &file.url)?;
+    let bytes = client
+        .get(url)
+        .send()
+        .context("augments.json download failed")?
+        .error_for_status()
+        .context("augments.json returned an error")?
+        .bytes()
+        .context("failed to read augments.json body")?;
+
+    if bytes.len() as u64 != file.bytes {
+        bail!(
+            "augments.json size mismatch: got {} expected {}",
+            bytes.len(),
+            file.bytes
+        );
+    }
+    let actual_hash = format!("sha256-{:x}", Sha256::digest(&bytes));
+    if !file.hash.eq_ignore_ascii_case(&actual_hash) {
+        bail!("augments.json hash mismatch");
+    }
+
+    let text = std::str::from_utf8(&bytes).context("augments.json is not UTF-8")?;
+    let table = AugmentTable::from_json_text(text)?;
+    if table.data_version.as_deref() != Some(config.data_version.as_str()) {
+        bail!("downloaded augments.json dataVersion does not match config");
+    }
+
+    let version_dir = data_dir
+        .join("versions")
+        .join(safe_version_name(&config.data_version)?);
+    fs::create_dir_all(&version_dir)
+        .with_context(|| format!("failed to create {}", version_dir.display()))?;
+    let target = version_dir.join("augments.json");
+    fs::write(&target, &bytes).with_context(|| format!("failed to write {}", target.display()))?;
+
+    crate::logging::write(&format!(
+        "[data] updated to {} (patch {}, {} augments)",
+        config.data_version,
+        table.game_patch.as_deref().unwrap_or("?"),
+        table.len()
+    ));
+    Ok(Some(table))
+}
+
+fn version_key(version: &str) -> Vec<u64> {
+    version
+        .split(|ch: char| !ch.is_ascii_digit())
+        .filter(|part| !part.is_empty())
+        .filter_map(|part| part.parse().ok())
+        .collect()
+}
+
+fn version_is_newer(remote: &str, local: Option<&str>) -> bool {
+    let Some(local) = local else {
+        return true;
+    };
+    version_key(remote) > version_key(local)
+}
+
+fn safe_version_name(version: &str) -> Result<String> {
+    if version.is_empty()
+        || version.contains("..")
+        || !version
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_'))
+    {
+        bail!("unsafe data version: {version}");
+    }
+    Ok(version.to_string())
+}
+
+fn ensure_trusted_origin(origin: &str) -> Result<()> {
+    let trusted = origin.starts_with("https://")
+        || origin.starts_with("http://127.0.0.1")
+        || origin.starts_with("http://localhost");
+    if !trusted {
+        bail!("data API origin must be HTTPS (or localhost for development)");
+    }
+    Ok(())
+}
+
+fn resolve_url(origin: &str, path: &str) -> Result<String> {
+    if path.starts_with("https://") || path.starts_with("http://") {
+        let trusted = path.starts_with(origin)
+            || path.starts_with("https://data.dtodo.cn")
+            || path.starts_with("https://cdn.dtodo.cn");
+        if !trusted {
+            bail!("untrusted data URL: {path}");
+        }
+        return Ok(path.to_string());
+    }
+    if path.starts_with('/') {
+        return Ok(format!("{origin}{path}"));
+    }
+    Ok(format!("{origin}{DATA_API_PREFIX}/{path}"))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RemoteConfig {
+    data_version: String,
+    #[serde(default)]
+    manifest: Option<String>,
+    #[serde(default)]
+    locale: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RemoteManifest {
+    #[serde(default)]
+    files: Vec<RemoteFile>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RemoteFile {
+    path: String,
+    url: String,
+    bytes: u64,
+    hash: String,
 }

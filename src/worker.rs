@@ -4,7 +4,6 @@ use std::time::{Duration, Instant};
 
 use crate::analyze::{AnalysisResult, analyze, gate};
 use crate::capture::Capture;
-use crate::data::AugmentTable;
 use crate::image_raw::RawImage;
 use crate::lcu::LcuClient;
 use crate::logging;
@@ -27,7 +26,16 @@ pub fn spawn(sender: Sender<OverlayUpdate>, resources: PathBuf) {
 }
 
 fn run(sender: Sender<OverlayUpdate>, resources: PathBuf) -> anyhow::Result<()> {
-    let table = AugmentTable::load(resources.join("augments.json"))?;
+    let data_dir = crate::data::data_dir();
+    let mut table = crate::data::load_best(&resources, &data_dir)?;
+    logging::write(&format!(
+        "[data] loaded {} (patch {}, {} augments)",
+        table.data_version.as_deref().unwrap_or("bundled"),
+        table.game_patch.as_deref().unwrap_or("?"),
+        table.len()
+    ));
+    let (data_sender, data_receiver) = std::sync::mpsc::channel();
+    crate::data::spawn_updater(data_sender, table.data_version.clone(), data_dir);
     let mut engine = RecEngine::new(
         resources.join("ocr").join("rec.onnx"),
         resources.join("ocr").join("rec.yml"),
@@ -59,6 +67,15 @@ fn run(sender: Sender<OverlayUpdate>, resources: PathBuf) -> anyhow::Result<()> 
     let mut probe_error_logged = false;
 
     loop {
+        while let Ok(new_table) = data_receiver.try_recv() {
+            logging::write(&format!(
+                "[data] activated {} ({} augments)",
+                new_table.data_version.as_deref().unwrap_or("unknown"),
+                new_table.len()
+            ));
+            table = new_table;
+        }
+
         let now = Instant::now();
         if now >= next_phase_check {
             match lcu.phase() {
