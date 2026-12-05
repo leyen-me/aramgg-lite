@@ -211,8 +211,9 @@ pub fn match_text(text: &str, table: &AugmentTable) -> Vec<AugmentMatch> {
         return Vec::new();
     }
 
+    let entries = build_entries(table);
     let mut candidates: Vec<Candidate> = Vec::new();
-    for entry in build_entries(table) {
+    for entry in &entries {
         let Some(found) = fuzzy_find(&normalized, &entry.normalized_name) else {
             continue;
         };
@@ -224,6 +225,31 @@ pub fn match_text(text: &str, table: &AugmentTable) -> Vec<AugmentMatch> {
             match_len: found.match_len,
             priority: entry.priority,
         });
+    }
+
+    // Two-character names are normally exact-only to avoid false positives.
+    // If the OCR text is exactly two characters and only one two-character
+    // augment is one edit away, accept it (e.g. 夜将 -> 夜狩). Ambiguous
+    // candidates are still rejected.
+    if normalized.chars().count() == 2 {
+        let near_misses: Vec<&Entry> = entries
+            .iter()
+            .filter(|entry| {
+                entry.normalized_len == 2
+                    && strsim::levenshtein(&normalized, &entry.normalized_name) == 1
+            })
+            .collect();
+        if near_misses.len() == 1 {
+            let entry = near_misses[0];
+            candidates.push(Candidate {
+                augment_index: entry.augment_index,
+                start: 0,
+                end: 2,
+                distance: 1,
+                match_len: 2,
+                priority: entry.priority,
+            });
+        }
     }
 
     candidates.sort_by(|a, b| {
@@ -303,9 +329,18 @@ mod tests {
     }
 
     #[test]
-    fn does_not_fuzzy_match_two_character_names() {
-        let table = table(&[(1, "大力")]);
-        assert!(match_text("大万", &table).is_empty());
+    fn does_not_fuzzy_match_ambiguous_two_character_names() {
+        let table = table(&[(1, "夜狩"), (2, "夜莺")]);
+        assert!(match_text("夜将", &table).is_empty());
+    }
+
+    #[test]
+    fn matches_unique_one_character_error_in_two_character_name() {
+        let table = table(&[(1326, "夜狩")]);
+        let found = match_text("夜将", &table);
+        assert_eq!(found.len(), 1);
+        assert_eq!(table.get(found[0].augment_index).id, 1326);
+        assert_eq!(found[0].distance, 1);
     }
 
     #[test]

@@ -13,6 +13,7 @@ LCU gameflow(InProgress) -> 截屏 -> 卡框/标题门禁 -> PaddleOCR rec -> �
 ## 功能
 
 - 自动发现 LCU（进程命令行 → `lockfile` → Riot 安装清单 → `LeagueClientUx.log` 兜底），兼容 WeGame / 中文安装路径，只在 `InProgress` 阶段工作。
+- 支持游戏进行中再启动；启动后会读取当前阶段并直接开始识别。
 - 屏幕中央三/四张海克斯卡识别，卡位顺序固定为左、中、右。
 - PaddleOCR `PP-OCRv5_mobile_rec` ONNX 模型，仅使用识别模型，不跑检测模型。
 - 识别结果按编辑距离匹配海克斯名称，兼容 1 个字的识别误差。
