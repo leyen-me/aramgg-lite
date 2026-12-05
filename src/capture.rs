@@ -36,7 +36,9 @@ impl Capture {
     }
 }
 
-pub fn list_windows() -> Result<Vec<(String, String, bool, u32, u32)>> {
+pub type WindowInfo = (String, String, bool, u32, u32);
+
+pub fn list_windows() -> Result<Vec<WindowInfo>> {
     let windows = Window::all().context("failed to enumerate windows")?;
     Ok(windows
         .iter()

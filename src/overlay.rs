@@ -68,6 +68,7 @@ pub struct OverlayApp {
     last_applied_visible: bool,
     visibility_initialized: bool,
     manual_hidden: bool,
+    last_region_key: String,
     _hotkey_manager: Option<GlobalHotKeyManager>,
     quit_hotkey_id: Option<u32>,
     toggle_hotkey_id: Option<u32>,
@@ -76,7 +77,10 @@ pub struct OverlayApp {
 impl OverlayApp {
     fn new(receiver: Receiver<OverlayUpdate>, context: &egui::Context) -> Self {
         install_cjk_font(context);
-        context.set_visuals(egui::Visuals::dark());
+        let mut visuals = egui::Visuals::dark();
+        visuals.panel_fill = egui::Color32::TRANSPARENT;
+        visuals.window_fill = egui::Color32::TRANSPARENT;
+        context.set_visuals(visuals);
 
         let mut hotkey_manager = None;
         let mut quit_hotkey_id = None;
@@ -119,6 +123,7 @@ impl OverlayApp {
             last_applied_visible: false,
             visibility_initialized: false,
             manual_hidden: false,
+            last_region_key: String::new(),
             _hotkey_manager: hotkey_manager,
             quit_hotkey_id,
             toggle_hotkey_id,
@@ -169,6 +174,20 @@ impl eframe::App for OverlayApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(want_visible));
             self.visibility_initialized = true;
             self.last_applied_visible = want_visible;
+        }
+
+        if want_visible {
+            // winit re-applies window styles when showing the window, so keep
+            // the no-activate/tool-window/no-shadow flags enforced while visible.
+            apply_no_activate();
+
+            // Clip the full-width window to the label rectangles. Without this,
+            // Windows can draw a faint box/shadow across the whole transparent strip.
+            let region_key = format!("{:?}/{:.5}", self.layout.centers, self.layout.card_width);
+            if region_key != self.last_region_key {
+                apply_window_region(ctx, &self.layout);
+                self.last_region_key = region_key;
+            }
         }
 
         ctx.request_repaint_after(Duration::from_millis(80));
@@ -320,6 +339,7 @@ pub fn run(
             .with_position(position)
             .with_decorations(false)
             .with_transparent(true)
+            .with_has_shadow(false)
             .with_always_on_top()
             .with_mouse_passthrough(true)
             .with_resizable(false)
@@ -337,9 +357,62 @@ pub fn run(
 }
 
 #[cfg(windows)]
+fn apply_window_region(ctx: &egui::Context, layout: &OverlayLayout) {
+    use windows_sys::Win32::Graphics::Gdi::{
+        CombineRgn, CreateRectRgn, DeleteObject, RGN_OR, SetWindowRgn,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW;
+
+    if layout.centers.is_empty() {
+        return;
+    }
+    let screen = ctx.viewport_rect();
+    let width = screen.width();
+    if width <= 0.0 {
+        return;
+    }
+    let scale = ctx.pixels_per_point();
+    let label_width = (layout.card_width * width).clamp(180.0, 540.0);
+    let height = screen.height().max(1.0);
+
+    let title: Vec<u16> = "ARAMGG Lite\0".encode_utf16().collect();
+    unsafe {
+        let window = FindWindowW(std::ptr::null(), title.as_ptr());
+        if window.is_null() {
+            return;
+        }
+        let region = CreateRectRgn(0, 0, 0, 0);
+        if region.is_null() {
+            return;
+        }
+        for center in &layout.centers {
+            let left =
+                (center * width - label_width / 2.0).clamp(0.0, (width - label_width).max(0.0));
+            let rect = CreateRectRgn(
+                (left * scale).round() as i32,
+                0,
+                ((left + label_width) * scale).round() as i32,
+                (height * scale).round() as i32,
+            );
+            if !rect.is_null() {
+                CombineRgn(region, region, rect, RGN_OR);
+                DeleteObject(rect);
+            }
+        }
+        // SetWindowRgn takes ownership of the region.
+        SetWindowRgn(window, region, 1);
+    }
+}
+
+#[cfg(windows)]
 fn apply_no_activate() -> bool {
+    use windows_sys::Win32::Graphics::Dwm::{
+        DWMNCRP_DISABLED, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_NCRENDERING_POLICY,
+        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute,
+    };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, GWL_EXSTYLE, GetWindowLongPtrW, SetWindowLongPtrW, WS_EX_NOACTIVATE,
+        FindWindowW, GWL_EXSTYLE, GetWindowLongPtrW, HWND_TOPMOST, SWP_FRAMECHANGED,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowLongPtrW, SetWindowPos, WS_EX_NOACTIVATE,
         WS_EX_TOOLWINDOW,
     };
 
@@ -353,7 +426,41 @@ fn apply_no_activate() -> bool {
         let updated = style | (WS_EX_NOACTIVATE as isize) | (WS_EX_TOOLWINDOW as isize);
         if updated != style {
             SetWindowLongPtrW(window, GWL_EXSTYLE, updated);
+            SetWindowPos(
+                window,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
         }
+
+        // Windows 11 draws a rounded border and a drop shadow around top-level
+        // windows, which shows up as a faint box even when the surface is
+        // transparent. Turn both off for the overlay.
+        let corner = DWMWCP_DONOTROUND;
+        let _ = DwmSetWindowAttribute(
+            window,
+            DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+            &corner as *const _ as *const core::ffi::c_void,
+            std::mem::size_of_val(&corner) as u32,
+        );
+        let border = DWMWA_COLOR_NONE;
+        let _ = DwmSetWindowAttribute(
+            window,
+            DWMWA_BORDER_COLOR as u32,
+            &border as *const _ as *const core::ffi::c_void,
+            std::mem::size_of_val(&border) as u32,
+        );
+        let nc_policy = DWMNCRP_DISABLED;
+        let _ = DwmSetWindowAttribute(
+            window,
+            DWMWA_NCRENDERING_POLICY as u32,
+            &nc_policy as *const _ as *const core::ffi::c_void,
+            std::mem::size_of_val(&nc_policy) as u32,
+        );
         true
     }
 }
