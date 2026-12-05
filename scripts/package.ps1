@@ -18,6 +18,10 @@ Copy-Item (Join-Path $root 'resources\augments.json') (Join-Path $outputPath 're
 Copy-Item (Join-Path $root 'resources\ocr\rec.onnx') (Join-Path $outputPath 'resources\ocr\rec.onnx') -Force
 Copy-Item (Join-Path $root 'resources\ocr\rec.yml') (Join-Path $outputPath 'resources\ocr\rec.yml') -Force
 
+# Some ort/ONNX Runtime builds place a runtime DLL next to the executable.
+Get-ChildItem (Join-Path $root 'target\release') -Filter 'onnxruntime*.dll' -ErrorAction SilentlyContinue |
+    ForEach-Object { Copy-Item $_.FullName (Join-Path $outputPath $_.Name) -Force }
+
 $files = Get-ChildItem $outputPath -Recurse -File
 $total = ($files | Measure-Object -Property Length -Sum).Sum
 Write-Host ("Packaged {0} files, {1:N1} MB -> {2}" -f $files.Count, ($total / 1MB), $outputPath)

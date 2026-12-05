@@ -1,0 +1,57 @@
+name: Release Windows
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Verify tag matches Cargo.toml version
+        shell: pwsh
+        run: |
+          $content = Get-Content Cargo.toml -Raw
+          $match = [regex]::Match($content, '(?m)^version\s*=\s*"([^"]+)"')
+          if (-not $match.Success) { throw 'Could not read version from Cargo.toml' }
+          $version = $match.Groups[1].Value
+          if ("v$version" -ne "${{ github.ref_name }}") {
+            throw "Tag ${{ github.ref_name }} does not match Cargo.toml version v$version"
+          }
+
+      - name: Format
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test
+
+      - name: Package
+        run: powershell -ExecutionPolicy Bypass -File scripts/package.ps1
+
+      - name: Zip and checksum
+        shell: pwsh
+        run: |
+          Compress-Archive -Path dist/aramgg-lite/* -DestinationPath aramgg-lite-windows-x64.zip -Force
+          $hash = (Get-FileHash aramgg-lite-windows-x64.zip -Algorithm SHA256).Hash.ToLower()
+          "$hash  aramgg-lite-windows-x64.zip" | Set-Content aramgg-lite-windows-x64.zip.sha256 -Encoding ascii
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            aramgg-lite-windows-x64.zip
+            aramgg-lite-windows-x64.zip.sha256
+          generate_release_notes: true
