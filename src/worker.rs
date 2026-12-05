@@ -42,6 +42,7 @@ fn run(sender: Sender<OverlayUpdate>, resources: PathBuf) -> anyhow::Result<()> 
     let mut shown = false;
     let mut announced_localhost_fallback = false;
     let mut last_ocr_log = String::new();
+    let mut focus_lost_logged = false;
 
     loop {
         let now = Instant::now();
@@ -82,6 +83,28 @@ fn run(sender: Sender<OverlayUpdate>, resources: PathBuf) -> anyhow::Result<()> 
             continue;
         }
 
+        if !crate::capture::game_window_is_foreground() {
+            // The player Alt+Tabbed out; never leave the overlay hovering over
+            // the desktop, and skip capture/OCR until the game is focused again.
+            if !focus_lost_logged {
+                logging::write("[focus] game not foreground; overlay hidden");
+                focus_lost_logged = true;
+            }
+            if shown {
+                let _ = sender.send(OverlayUpdate::Hide);
+                shown = false;
+            }
+            last_complete = None;
+            streak = 0;
+            last_ocr_log.clear();
+            std::thread::sleep(Duration::from_millis(250));
+            continue;
+        }
+        if focus_lost_logged {
+            logging::write("[focus] game foreground; resuming");
+            focus_lost_logged = false;
+        }
+
         if capture.is_none() {
             capture = Capture::primary().ok();
         }
@@ -119,11 +142,7 @@ fn run(sender: Sender<OverlayUpdate>, resources: PathBuf) -> anyhow::Result<()> 
                         logging::write(&format!("[augment] complete: {signature}"));
                         last_ocr_log = signature;
                     }
-                    let layout = OverlayLayout::from_ratios(
-                        result.slot_count,
-                        result.card_width_ratio,
-                        result.gap_ratio,
-                    );
+                    let layout = OverlayLayout::from_spans(&result.card_edges);
                     let _ = sender.send(OverlayUpdate::Show {
                         slots: to_slots(&result),
                         layout,

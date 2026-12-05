@@ -50,6 +50,8 @@ pub struct AnalysisResult {
     pub layout_detected: bool,
     pub card_width_ratio: f64,
     pub gap_ratio: f64,
+    /// Measured left/right edges of each card, normalized to the frame width.
+    pub card_edges: Vec<(f32, f32)>,
     pub ocr_engine: &'static str,
     pub augments: Vec<MatchedAugment>,
     pub slots: Vec<SlotResult>,
@@ -89,6 +91,8 @@ pub fn analyze(
 ) -> Result<AnalysisResult> {
     let detected = detect_layout(image);
     let layout = detected.unwrap_or(LEGACY_THREE_CARD_LAYOUT);
+    let card_edges = crate::ocr::card_edges::detect_card_spans(image, layout)
+        .unwrap_or_else(|| ratio_spans(layout));
     let activity = title_activity(image, layout);
     let mut gate = GateInfo {
         title_activity: activity.clone(),
@@ -99,14 +103,14 @@ pub fn analyze(
 
     if !activity.likely {
         gate.ocr_skipped_reason = Some("no-likely-title-activity".into());
-        return Ok(empty_result(layout, detected.is_some(), gate));
+        return Ok(empty_result(layout, detected.is_some(), gate, card_edges));
     }
 
     let buttons = reroll_buttons(image, layout);
     gate.reroll_buttons = Some(buttons.clone());
     if !buttons.visible {
         gate.ocr_skipped_reason = Some("no-visible-reroll-buttons".into());
-        return Ok(empty_result(layout, detected.is_some(), gate));
+        return Ok(empty_result(layout, detected.is_some(), gate, card_edges));
     }
 
     let rows = title_rows(image, layout);
@@ -193,6 +197,7 @@ pub fn analyze(
         layout_detected: detected.is_some(),
         card_width_ratio: layout.card_width_ratio,
         gap_ratio: layout.gap_ratio,
+        card_edges,
         ocr_engine: "paddleocr-onnx-rec",
         augments,
         slots,
@@ -200,10 +205,21 @@ pub fn analyze(
     })
 }
 
+fn ratio_spans(layout: crate::ocr::layout::AugmentCardLayout) -> Vec<(f32, f32)> {
+    let geom = crate::ocr::layout::geometry(1.0, layout);
+    (0..layout.slot_count)
+        .map(|index| {
+            let left = geom.group_left + index as f64 * (geom.card_width + geom.card_gap);
+            ((left) as f32, (left + geom.card_width) as f32)
+        })
+        .collect()
+}
+
 fn empty_result(
     layout: crate::ocr::layout::AugmentCardLayout,
     detected: bool,
     gate: GateInfo,
+    card_edges: Vec<(f32, f32)>,
 ) -> AnalysisResult {
     AnalysisResult {
         slot_count: layout.slot_count,
@@ -213,6 +229,7 @@ fn empty_result(
         layout_detected: detected,
         card_width_ratio: layout.card_width_ratio,
         gap_ratio: layout.gap_ratio,
+        card_edges,
         ocr_engine: "paddleocr-onnx-rec",
         augments: Vec::new(),
         slots: Vec::new(),

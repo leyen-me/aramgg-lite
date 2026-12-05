@@ -61,6 +61,10 @@ fn main() -> Result<()> {
         Some("preview") => run_preview(),
         Some("lcu") => run_lcu(),
         Some("windows") => run_windows(),
+        Some("focus") => {
+            println!("{}", capture::foreground_window_title());
+            Ok(())
+        }
         Some("layouts") => {
             let path = args.get(1).context("usage: aramgg-lite layouts <image>")?;
             run_layouts(PathBuf::from(path))

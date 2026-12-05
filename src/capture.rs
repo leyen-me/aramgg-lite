@@ -38,6 +38,45 @@ impl Capture {
 
 pub type WindowInfo = (String, String, bool, u32, u32);
 
+/// True when the game window currently owns the foreground. Used to hide the
+/// overlay as soon as the player Alt+Tabs to the desktop or another app.
+#[cfg(windows)]
+pub fn game_window_is_foreground() -> bool {
+    let title = foreground_window_title().to_lowercase();
+    // The in-game window is "League of Legends (TM) Client"; the launcher is
+    // just "League of Legends". Require the client token so Alt+Tabbing to the
+    // launcher/desktop also hides the overlay.
+    let english_game = title.contains("league of legends") && title.contains("client");
+    let chinese_game = title.contains("英雄联盟") && !title.contains("客户端");
+    english_game || chinese_game
+}
+
+#[cfg(not(windows))]
+pub fn game_window_is_foreground() -> bool {
+    true
+}
+
+#[cfg(windows)]
+pub fn foreground_window_title() -> String {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowTextW};
+
+    unsafe {
+        let window = GetForegroundWindow();
+        if window.is_null() {
+            return String::new();
+        }
+        let mut buffer = [0_u16; 256];
+        let len = GetWindowTextW(window, buffer.as_mut_ptr(), buffer.len() as i32);
+        let len = len.max(0) as usize;
+        String::from_utf16_lossy(&buffer[..len.min(buffer.len())])
+    }
+}
+
+#[cfg(not(windows))]
+pub fn foreground_window_title() -> String {
+    String::new()
+}
+
 pub fn list_windows() -> Result<Vec<WindowInfo>> {
     let windows = Window::all().context("failed to enumerate windows")?;
     Ok(windows
