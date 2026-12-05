@@ -11,11 +11,11 @@ use crate::ocr::engine::RecEngine;
 use crate::overlay::{OverlayLayout, OverlayUpdate, SlotView};
 
 const PHASE_POLL_INTERVAL: Duration = Duration::from_secs(2);
-const GATE_INTERVAL: Duration = Duration::from_millis(1000);
+const GATE_INTERVAL: Duration = Duration::from_millis(500);
 const ACTIVE_INTERVAL: Duration = Duration::from_millis(350);
 const ACTIVE_HOLD: Duration = Duration::from_secs(10);
 const OVERLAY_GRACE: Duration = Duration::from_millis(1500);
-const CANDIDATE_STREAK: usize = 2;
+const CANDIDATE_STREAK: usize = 1;
 
 pub fn spawn(sender: Sender<OverlayUpdate>, resources: PathBuf) {
     std::thread::spawn(move || {
@@ -227,16 +227,20 @@ fn run(sender: Sender<OverlayUpdate>, resources: PathBuf) -> anyhow::Result<()> 
         } else {
             let gate_frame = frame.resize(640, 360);
             let result = gate(&gate_frame);
+            let mut just_activated = false;
             if result.likely && result.reroll_visible {
                 streak += 1;
                 if streak >= CANDIDATE_STREAK {
                     active_until = Instant::now() + ACTIVE_HOLD;
                     streak = 0;
+                    just_activated = true;
                 }
             } else {
                 streak = 0;
             }
-            sleep_remaining(started, GATE_INTERVAL);
+            if !just_activated {
+                sleep_remaining(started, GATE_INTERVAL);
+            }
         }
     }
 }
