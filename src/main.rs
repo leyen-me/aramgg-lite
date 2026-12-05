@@ -16,6 +16,10 @@ use std::time::{Duration, Instant};
 
 fn main() -> Result<()> {
     logging::init();
+    logging::write(&format!(
+        "[start] aramgg-lite v{}",
+        env!("CARGO_PKG_VERSION")
+    ));
     let args: Vec<String> = std::env::args().skip(1).collect();
     if matches!(
         args.first().map(String::as_str),

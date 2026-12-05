@@ -282,6 +282,9 @@ fn slot_is_better(candidate: &SlotView, current: &SlotView) -> bool {
 }
 
 fn draw_slot(ui: &mut egui::Ui, slot: &SlotView, best: bool, label_width: f32) {
+    // The frame stroke is drawn on the edge of the card; expand the child clip
+    // rect so egui does not cut the outer half of the right/left border.
+    ui.set_clip_rect(ui.clip_rect().expand(4.0));
     let rarity = rarity_color(slot.rarity);
     // The highest-win-rate option gets a filled gold card, not just a gold
     // number, so it is readable at a glance.
@@ -397,17 +400,9 @@ fn draw_slot(ui: &mut egui::Ui, slot: &SlotView, best: bool, label_width: f32) {
 
 fn recommend_style(score: f32) -> (&'static str, egui::Color32, egui::Color32) {
     let dark = egui::Color32::from_rgb(38, 28, 10);
-    if score >= 0.6 {
-        ("必选", egui::Color32::from_rgb(244, 190, 92), dark)
-    } else if score >= 0.5 {
-        ("强", egui::Color32::from_rgb(222, 198, 120), dark)
-    } else if score >= 0.4 {
-        ("推荐", egui::Color32::from_rgb(120, 196, 150), dark)
-    } else if score >= 0.3 {
-        ("可选", egui::Color32::from_rgb(126, 160, 196), dark)
-    } else {
-        ("冷门", egui::Color32::from_rgb(130, 142, 154), dark)
-    }
+    let label = crate::recommend::label_for_score(score as f64);
+    let fill = score_color(score);
+    (label, fill, dark)
 }
 
 fn score_color(score: f32) -> egui::Color32 {
@@ -532,10 +527,10 @@ fn apply_window_region(ctx: &egui::Context, layout: &OverlayLayout) {
             return;
         }
         for (left_norm, right_norm) in &layout.cards {
-            // Two extra pixels keep the 1.2px frame stroke and rounded corners
-            // from being clipped by the window region.
-            let left = (left_norm * width - 2.0).max(0.0);
-            let right = (right_norm * width + 2.0).min(width);
+            // Leave a real margin so the rounded corner and the 2.2px gold
+            // stroke can never be clipped by the window region.
+            let left = (left_norm * width - 8.0).max(0.0);
+            let right = (right_norm * width + 8.0).min(width);
             let rect = CreateRectRgn(
                 (left * scale).round() as i32,
                 0,

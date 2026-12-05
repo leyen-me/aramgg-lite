@@ -55,6 +55,8 @@ pub struct AnalysisResult {
     pub gap_ratio: f64,
     /// Measured left/right edges of each card, normalized to the frame width.
     pub card_edges: Vec<(f32, f32)>,
+    pub analysis_ms: f64,
+    pub ocr_ms: f64,
     pub ocr_engine: &'static str,
     pub augments: Vec<MatchedAugment>,
     pub slots: Vec<SlotResult>,
@@ -92,6 +94,7 @@ pub fn analyze(
     table: &AugmentTable,
     engine: &mut RecEngine,
 ) -> Result<AnalysisResult> {
+    let started = std::time::Instant::now();
     let detected = detect_layout(image);
     let layout = detected.unwrap_or(LEGACY_THREE_CARD_LAYOUT);
     let card_edges = crate::ocr::card_edges::detect_card_spans(image, layout)
@@ -118,8 +121,11 @@ pub fn analyze(
 
     let rows = title_rows(image, layout);
     let mut slot_texts = Vec::with_capacity(rows.len());
+    let mut ocr_ms = 0.0;
     for row in &rows {
+        let ocr_started = std::time::Instant::now();
         let recognition = engine.recognize(&row.raw)?;
+        ocr_ms += ocr_started.elapsed().as_secs_f64() * 1000.0;
         slot_texts.push(recognition);
     }
 
@@ -195,6 +201,7 @@ pub fn analyze(
 
     let is_augment_phase =
         augments.len() == layout.slot_count && seen_slots.iter().copied().eq(0..layout.slot_count);
+    let analysis_ms = started.elapsed().as_secs_f64() * 1000.0;
     let mut result = AnalysisResult {
         slot_count: layout.slot_count,
         card_count: augments.len(),
@@ -204,6 +211,8 @@ pub fn analyze(
         card_width_ratio: layout.card_width_ratio,
         gap_ratio: layout.gap_ratio,
         card_edges,
+        analysis_ms,
+        ocr_ms,
         ocr_engine: "paddleocr-onnx-rec",
         augments,
         slots,
@@ -238,6 +247,8 @@ fn empty_result(
         card_width_ratio: layout.card_width_ratio,
         gap_ratio: layout.gap_ratio,
         card_edges,
+        analysis_ms: 0.0,
+        ocr_ms: 0.0,
         ocr_engine: "paddleocr-onnx-rec",
         augments: Vec::new(),
         slots: Vec::new(),

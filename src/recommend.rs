@@ -48,6 +48,20 @@ fn compare_tier_and_pick_rate(left: &Record, right: &Record) -> Ordering {
         .then_with(|| left.id.cmp(&right.id))
 }
 
+pub fn label_for_score(score: f64) -> &'static str {
+    if score >= 0.6 {
+        "必选"
+    } else if score >= 0.5 {
+        "强"
+    } else if score >= 0.4 {
+        "推荐"
+    } else if score >= 0.3 {
+        "可选"
+    } else {
+        "冷门"
+    }
+}
+
 fn percentile(rank: u32, total: u32) -> f64 {
     if total <= 1 {
         return 1.0;

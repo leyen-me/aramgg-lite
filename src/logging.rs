@@ -1,8 +1,8 @@
+use chrono::Local;
 use std::fs::OpenOptions;
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 use std::sync::OnceLock;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 static LOG_PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
 
@@ -24,16 +24,49 @@ pub fn init() {
 }
 
 pub fn write(message: &str) {
-    let seconds = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    let line = format!("[{seconds}] {message}\n");
-    eprintln!("{}", line.trim_end());
+    let timestamp = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let plain = format!("[{timestamp}] {message}");
+
+    if std::io::stderr().is_terminal() {
+        eprintln!("{}", colorize(&timestamp, message));
+    } else {
+        eprintln!("{plain}");
+    }
+
     if let Some(Some(path)) = LOG_PATH.get()
         && let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path)
     {
-        let _ = file.write_all(line.as_bytes());
+        let _ = file.write_all(plain.as_bytes());
+        let _ = file.write_all(b"\n");
+    }
+}
+
+fn colorize(timestamp: &str, message: &str) -> String {
+    let timestamp = format!("\x1b[90m[{timestamp}]\x1b[0m");
+    let Some(end) = message.find(']') else {
+        return format!("{timestamp} {message}");
+    };
+    let tag = &message[..=end];
+    let rest = &message[end + 1..];
+    let color = tag_color(tag);
+    format!("{timestamp} \x1b[{color}m{tag}\x1b[0m{rest}")
+}
+
+fn tag_color(tag: &str) -> &'static str {
+    match tag {
+        "[start]" => "1;32",
+        "[data]" => "36",
+        "[champion]" => "35",
+        "[augment]" => "33",
+        "[focus]" => "90",
+        "[capture]" => "34",
+        "[probe]" => "90",
+        "[ocr]" => "32",
+        "[lcu]" => "34",
+        "[gate]" => "32",
+        "[error]" => "31",
+        "[warn]" => "33",
+        _ => "0",
     }
 }
 

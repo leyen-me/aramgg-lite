@@ -208,7 +208,7 @@ fn run(sender: Sender<OverlayUpdate>, resources: PathBuf) -> anyhow::Result<()> 
                 && let Ok((width, height)) = capture.size()
             {
                 let (x, y, w, h) = crate::ocr::probe::probe_rect(width, height);
-                let _ = capture.grab_region(x, y, w, h);
+                let _ = capture.grab_probe_region(x, y, w, h);
             }
         }
         let Some(capture) = capture.as_ref() else {
@@ -247,9 +247,26 @@ fn run(sender: Sender<OverlayUpdate>, resources: PathBuf) -> anyhow::Result<()> 
                         .map(|augment| augment.name.as_str())
                         .collect::<Vec<_>>()
                         .join(" / ");
-                    if signature != last_ocr_log {
-                        logging::write(&format!("[augment] complete: {signature}"));
-                        last_ocr_log = signature.clone();
+                    let detail = result
+                        .augments
+                        .iter()
+                        .map(|augment| match augment.recommend_score {
+                            Some(score) => format!(
+                                "{}({}{:.0})",
+                                augment.name,
+                                crate::recommend::label_for_score(score),
+                                (score * 100.0).round()
+                            ),
+                            None => augment.name.clone(),
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" | ");
+                    if detail != last_ocr_log {
+                        logging::write(&format!(
+                            "[augment] complete: {detail}  (ocr {:.0}ms, total {:.0}ms)",
+                            result.ocr_ms, result.analysis_ms
+                        ));
+                        last_ocr_log = detail;
                     }
                     // Freeze the measured card edges while the same augment set
                     // is shown. Hovering a card brightens its glow and would
@@ -306,8 +323,11 @@ fn run(sender: Sender<OverlayUpdate>, resources: PathBuf) -> anyhow::Result<()> 
                                 .join(" | ");
                             if signature != last_ocr_log {
                                 logging::write(&format!(
-                                    "[augment] partial {}/{}: {signature}",
-                                    result.card_count, result.slot_count
+                                    "[augment] partial {}/{}: {signature}  (ocr {:.0}ms, total {:.0}ms)",
+                                    result.card_count,
+                                    result.slot_count,
+                                    result.ocr_ms,
+                                    result.analysis_ms
                                 ));
                                 last_ocr_log = signature;
                             }
@@ -373,6 +393,7 @@ fn run(sender: Sender<OverlayUpdate>, resources: PathBuf) -> anyhow::Result<()> 
             let result = gate(&gate_frame);
             next_full_gate = now + FULL_GATE_FALLBACK;
             if result.likely && result.reroll_visible {
+                logging::write("[gate] augment UI confirmed; OCR starting");
                 active_until = Instant::now() + ACTIVE_HOLD;
                 pending_frame = Some(frame);
                 // No sleep: the next iteration analyzes this exact frame.
