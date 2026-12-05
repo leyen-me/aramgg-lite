@@ -173,11 +173,9 @@ fn run_app() -> Result<()> {
 
     let (monitor_x, monitor_y, monitor_width, _monitor_height) =
         capture::primary_monitor_bounds().unwrap_or((0, 0, 1920, 1080));
-    let size = [940.0_f32, 96.0_f32];
-    let position = [
-        monitor_x as f32 + (monitor_width as f32 - size[0]) / 2.0,
-        monitor_y as f32 + 64.0,
-    ];
+    let scale = system_scale();
+    let size = [monitor_width as f32 / scale, 104.0_f32];
+    let position = [monitor_x as f32 / scale, monitor_y as f32 / scale + 56.0];
 
     logging::write("ARAMGG Lite running. Ctrl+Alt+H toggles the overlay, Ctrl+Alt+Q quits.");
     overlay::run(receiver, position, size)
@@ -194,39 +192,53 @@ fn run_lcu() -> Result<()> {
 
 fn run_preview() -> Result<()> {
     let (sender, receiver) = std::sync::mpsc::channel();
-    sender.send(overlay::OverlayUpdate::Show(vec![
-        overlay::SlotView {
-            name: "裁决使".into(),
-            win_rate: Some(0.556),
-            pick_rate: Some(0.268),
-            tier: Some(3),
-            rarity: 1,
-        },
-        overlay::SlotView {
-            name: "超凡邪恶".into(),
-            win_rate: Some(0.512),
-            pick_rate: Some(0.194),
-            tier: Some(2),
-            rarity: 2,
-        },
-        overlay::SlotView {
-            name: "神射法师".into(),
-            win_rate: Some(0.487),
-            pick_rate: Some(0.133),
-            tier: Some(5),
-            rarity: 0,
-        },
-    ]))?;
+    sender.send(overlay::OverlayUpdate::Show {
+        slots: vec![
+            overlay::SlotView {
+                name: "裁决使".into(),
+                win_rate: Some(0.556),
+                pick_rate: Some(0.268),
+                tier: Some(3),
+                rarity: 1,
+            },
+            overlay::SlotView {
+                name: "超凡邪恶".into(),
+                win_rate: Some(0.512),
+                pick_rate: Some(0.194),
+                tier: Some(2),
+                rarity: 2,
+            },
+            overlay::SlotView {
+                name: "神射法师".into(),
+                win_rate: Some(0.487),
+                pick_rate: Some(0.133),
+                tier: Some(5),
+                rarity: 0,
+            },
+        ],
+        layout: overlay::OverlayLayout::from_ratios(3, 0.168, 0.0175),
+    })?;
 
     let (monitor_x, monitor_y, monitor_width, _monitor_height) =
         capture::primary_monitor_bounds().unwrap_or((0, 0, 1920, 1080));
-    let size = [940.0_f32, 96.0_f32];
-    let position = [
-        monitor_x as f32 + (monitor_width as f32 - size[0]) / 2.0,
-        monitor_y as f32 + 64.0,
-    ];
+    let scale = system_scale();
+    let size = [monitor_width as f32 / scale, 104.0_f32];
+    let position = [monitor_x as f32 / scale, monitor_y as f32 / scale + 56.0];
     overlay::run(receiver, position, size)
         .map_err(|error| anyhow::anyhow!("overlay failed: {error}"))
+}
+
+fn system_scale() -> f32 {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
+        let dpi = unsafe { GetDpiForSystem() };
+        if dpi > 0 { dpi as f32 / 96.0 } else { 1.0 }
+    }
+    #[cfg(not(windows))]
+    {
+        1.0
+    }
 }
 
 fn run_capture(out: PathBuf) -> Result<()> {

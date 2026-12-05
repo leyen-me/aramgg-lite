@@ -8,7 +8,7 @@ use crate::data::AugmentTable;
 use crate::lcu::LcuClient;
 use crate::logging;
 use crate::ocr::engine::RecEngine;
-use crate::overlay::{OverlayUpdate, SlotView};
+use crate::overlay::{OverlayLayout, OverlayUpdate, SlotView};
 
 const PHASE_POLL_INTERVAL: Duration = Duration::from_secs(2);
 const GATE_INTERVAL: Duration = Duration::from_millis(1500);
@@ -107,7 +107,15 @@ fn run(sender: Sender<OverlayUpdate>, resources: PathBuf) -> anyhow::Result<()> 
                     last_complete = Some(now);
                     active_until = now + ACTIVE_HOLD;
                     streak = 0;
-                    let _ = sender.send(OverlayUpdate::Show(to_slots(&result)));
+                    let layout = OverlayLayout::from_ratios(
+                        result.slot_count,
+                        result.card_width_ratio,
+                        result.gap_ratio,
+                    );
+                    let _ = sender.send(OverlayUpdate::Show {
+                        slots: to_slots(&result),
+                        layout,
+                    });
                     shown = true;
                 }
                 Ok(_result) => {

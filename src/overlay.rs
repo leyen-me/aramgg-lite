@@ -16,14 +16,54 @@ pub struct SlotView {
 }
 
 #[derive(Debug, Clone)]
+pub struct OverlayLayout {
+    /// Normalized x centers of each in-game card (0.0..1.0 of the screen width).
+    pub centers: Vec<f32>,
+    /// Normalized width of the label above each card.
+    pub card_width: f32,
+}
+
+impl OverlayLayout {
+    pub fn from_ratios(slot_count: usize, card_width_ratio: f64, gap_ratio: f64) -> Self {
+        let slot_count = slot_count.max(1);
+        let group_width =
+            card_width_ratio * slot_count as f64 + gap_ratio * (slot_count as f64 - 1.0);
+        let group_left = (1.0 - group_width) / 2.0;
+        let centers = (0..slot_count)
+            .map(|index| {
+                (group_left
+                    + index as f64 * (card_width_ratio + gap_ratio)
+                    + card_width_ratio / 2.0) as f32
+            })
+            .collect();
+        Self {
+            centers,
+            // Keep the label a little narrower than the card so the gaps read clearly.
+            card_width: (card_width_ratio * 0.9) as f32,
+        }
+    }
+
+    pub fn empty() -> Self {
+        Self {
+            centers: Vec::new(),
+            card_width: 0.168,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
 pub enum OverlayUpdate {
-    Show(Vec<SlotView>),
+    Show {
+        slots: Vec<SlotView>,
+        layout: OverlayLayout,
+    },
     Hide,
 }
 
 pub struct OverlayApp {
     receiver: Receiver<OverlayUpdate>,
     slots: Vec<SlotView>,
+    layout: OverlayLayout,
     visible: bool,
     last_applied_visible: bool,
     manual_hidden: bool,
@@ -69,6 +109,7 @@ impl OverlayApp {
         Self {
             receiver,
             slots: Vec::new(),
+            layout: OverlayLayout::empty(),
             visible: false,
             last_applied_visible: false,
             manual_hidden: false,
@@ -106,8 +147,9 @@ impl eframe::App for OverlayApp {
 
         while let Ok(update) = self.receiver.try_recv() {
             match update {
-                OverlayUpdate::Show(slots) => {
+                OverlayUpdate::Show { slots, layout } => {
                     self.slots = slots;
+                    self.layout = layout;
                     self.visible = true;
                 }
                 OverlayUpdate::Hide => {
@@ -137,18 +179,27 @@ impl eframe::App for OverlayApp {
             .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
             .map(|(index, _)| index);
 
-        ui.add_space(6.0);
-        ui.horizontal_centered(|ui| {
-            ui.add_space(8.0);
-            for (index, slot) in self.slots.iter().enumerate() {
-                draw_slot(ui, slot, Some(index) == best_win_rate);
-                ui.add_space(8.0);
-            }
-        });
+        let width = ui.available_width();
+        if width <= 0.0 || self.layout.centers.is_empty() {
+            return;
+        }
+        let label_width = (self.layout.card_width * width).clamp(180.0, 540.0);
+        let height = (ui.available_height() - 8.0).max(60.0);
+
+        for (index, slot) in self.slots.iter().enumerate() {
+            let center = self.layout.centers.get(index).copied().unwrap_or(0.5);
+            let left =
+                (center * width - label_width / 2.0).clamp(0.0, (width - label_width).max(0.0));
+            let rect =
+                egui::Rect::from_min_size(egui::pos2(left, 4.0), egui::vec2(label_width, height));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                draw_slot(ui, slot, Some(index) == best_win_rate, label_width);
+            });
+        }
     }
 }
 
-fn draw_slot(ui: &mut egui::Ui, slot: &SlotView, best: bool) {
+fn draw_slot(ui: &mut egui::Ui, slot: &SlotView, best: bool, label_width: f32) {
     let accent = rarity_color(slot.rarity);
     egui::Frame::NONE
         .fill(egui::Color32::from_rgba_unmultiplied(12, 18, 24, 246))
@@ -156,7 +207,7 @@ fn draw_slot(ui: &mut egui::Ui, slot: &SlotView, best: bool) {
         .corner_radius(10)
         .inner_margin(egui::Margin::symmetric(12, 8))
         .show(ui, |ui| {
-            ui.set_width(196.0);
+            ui.set_width((label_width - 24.0).max(120.0));
             ui.horizontal(|ui| {
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(4.0, 46.0), egui::Sense::hover());
                 ui.painter().rect_filled(rect, 2.0, accent);
