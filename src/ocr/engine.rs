@@ -25,7 +25,7 @@ impl RecEngine {
             .map_err(|error| anyhow!("failed to create ONNX Runtime environment: {error}"))?;
         let session = Session::builder(&environment)
             .map_err(|error| anyhow!("failed to create OCR session builder: {error}"))?
-            .with_intra_threads(1)
+            .with_intra_threads(2)
             .map_err(|error| anyhow!("failed to set OCR intra-op threads: {error}"))?
             .with_inter_threads(1)
             .map_err(|error| anyhow!("failed to set OCR inter-op threads: {error}"))?

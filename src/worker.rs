@@ -11,10 +11,10 @@ use crate::ocr::engine::RecEngine;
 use crate::overlay::{OverlayLayout, OverlayUpdate, SlotView};
 
 const PHASE_POLL_INTERVAL: Duration = Duration::from_secs(2);
-const GATE_INTERVAL: Duration = Duration::from_millis(1500);
-const ACTIVE_INTERVAL: Duration = Duration::from_millis(500);
+const GATE_INTERVAL: Duration = Duration::from_millis(1000);
+const ACTIVE_INTERVAL: Duration = Duration::from_millis(350);
 const ACTIVE_HOLD: Duration = Duration::from_secs(10);
-const OVERLAY_GRACE: Duration = Duration::from_secs(5);
+const OVERLAY_GRACE: Duration = Duration::from_millis(1500);
 const CANDIDATE_STREAK: usize = 2;
 
 pub fn spawn(sender: Sender<OverlayUpdate>, resources: PathBuf) {
@@ -42,6 +42,8 @@ fn run(sender: Sender<OverlayUpdate>, resources: PathBuf) -> anyhow::Result<()> 
     let mut shown = false;
     let mut announced_localhost_fallback = false;
     let mut last_ocr_log = String::new();
+    let mut last_layout: Option<OverlayLayout> = None;
+    let mut last_layout_signature = String::new();
     let mut focus_lost_logged = false;
 
     loop {
@@ -79,6 +81,8 @@ fn run(sender: Sender<OverlayUpdate>, resources: PathBuf) -> anyhow::Result<()> 
             last_complete = None;
             streak = 0;
             last_ocr_log.clear();
+            last_layout = None;
+            last_layout_signature.clear();
             std::thread::sleep(Duration::from_millis(250));
             continue;
         }
@@ -97,6 +101,8 @@ fn run(sender: Sender<OverlayUpdate>, resources: PathBuf) -> anyhow::Result<()> 
             last_complete = None;
             streak = 0;
             last_ocr_log.clear();
+            last_layout = None;
+            last_layout_signature.clear();
             std::thread::sleep(Duration::from_millis(250));
             continue;
         }
@@ -140,9 +146,21 @@ fn run(sender: Sender<OverlayUpdate>, resources: PathBuf) -> anyhow::Result<()> 
                         .join(" / ");
                     if signature != last_ocr_log {
                         logging::write(&format!("[augment] complete: {signature}"));
-                        last_ocr_log = signature;
+                        last_ocr_log = signature.clone();
                     }
-                    let layout = OverlayLayout::from_spans(&result.card_edges);
+                    // Freeze the measured card edges while the same augment set
+                    // is shown. Hovering a card brightens its glow and would
+                    // otherwise make the labels constantly resize.
+                    let layout = if last_layout_signature == signature {
+                        last_layout
+                            .clone()
+                            .unwrap_or_else(|| OverlayLayout::from_spans(&result.card_edges))
+                    } else {
+                        last_layout_signature = signature;
+                        let layout = OverlayLayout::from_spans(&result.card_edges);
+                        last_layout = Some(layout.clone());
+                        layout
+                    };
                     let _ = sender.send(OverlayUpdate::Show {
                         slots: to_slots(&result),
                         layout,
@@ -150,29 +168,54 @@ fn run(sender: Sender<OverlayUpdate>, resources: PathBuf) -> anyhow::Result<()> 
                     shown = true;
                 }
                 Ok(result) => {
-                    if result.card_count > 0 {
-                        let signature = result
-                            .slots
-                            .iter()
-                            .map(|slot| format!("{}:{}", slot.slot + 1, slot.text))
-                            .collect::<Vec<_>>()
-                            .join(" | ");
-                        if signature != last_ocr_log {
-                            logging::write(&format!(
-                                "[augment] partial {}/{}: {signature}",
-                                result.card_count, result.slot_count
-                            ));
-                            last_ocr_log = signature;
-                        }
-                    }
-                    if let Some(completed) = last_complete {
-                        if shown && completed.elapsed() > OVERLAY_GRACE {
+                    let screen_gone = result.gate.ocr_skipped_reason.is_some()
+                        || !result.gate.title_activity.likely
+                        || result
+                            .gate
+                            .reroll_buttons
+                            .as_ref()
+                            .map(|buttons| !buttons.visible)
+                            .unwrap_or(true);
+
+                    if screen_gone {
+                        // The selection UI is gone (an augment was picked). Hide
+                        // at once instead of keeping the old labels for seconds.
+                        if shown {
+                            logging::write("[augment] screen closed; hiding");
                             let _ = sender.send(OverlayUpdate::Hide);
                             shown = false;
                         }
-                        if completed.elapsed() > ACTIVE_HOLD {
-                            active_until = Instant::now();
-                            last_complete = None;
+                        last_complete = None;
+                        last_layout = None;
+                        last_layout_signature.clear();
+                        last_ocr_log.clear();
+                        active_until = Instant::now();
+                        streak = 0;
+                    } else {
+                        if result.card_count > 0 {
+                            let signature = result
+                                .slots
+                                .iter()
+                                .map(|slot| format!("{}:{}", slot.slot + 1, slot.text))
+                                .collect::<Vec<_>>()
+                                .join(" | ");
+                            if signature != last_ocr_log {
+                                logging::write(&format!(
+                                    "[augment] partial {}/{}: {signature}",
+                                    result.card_count, result.slot_count
+                                ));
+                                last_ocr_log = signature;
+                            }
+                        }
+                        if let Some(completed) = last_complete {
+                            if shown && completed.elapsed() > OVERLAY_GRACE {
+                                let _ = sender.send(OverlayUpdate::Hide);
+                                shown = false;
+                            }
+                            if completed.elapsed() > ACTIVE_HOLD {
+                                active_until = Instant::now();
+                                last_complete = None;
+                            }
                         }
                     }
                 }
