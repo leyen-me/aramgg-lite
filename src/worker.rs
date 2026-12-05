@@ -12,11 +12,11 @@ use crate::ocr::engine::RecEngine;
 use crate::overlay::{OverlayLayout, OverlayUpdate, SlotView};
 
 const PHASE_POLL_INTERVAL: Duration = Duration::from_secs(2);
-const GATE_INTERVAL: Duration = Duration::from_millis(500);
+const PROBE_INTERVAL: Duration = Duration::from_millis(100);
+const FULL_GATE_FALLBACK: Duration = Duration::from_millis(1000);
 const ACTIVE_INTERVAL: Duration = Duration::from_millis(350);
 const ACTIVE_HOLD: Duration = Duration::from_secs(10);
 const OVERLAY_GRACE: Duration = Duration::from_millis(1500);
-const CANDIDATE_STREAK: usize = 1;
 
 pub fn spawn(sender: Sender<OverlayUpdate>, resources: PathBuf) {
     std::thread::spawn(move || {
@@ -34,8 +34,12 @@ fn run(sender: Sender<OverlayUpdate>, resources: PathBuf) -> anyhow::Result<()> 
     )?;
     let _ = engine.warmup();
     let mut capture = Capture::primary().ok();
-    if let Some(capture) = &capture {
+    if let Some(capture) = &capture
+        && let Ok((width, height)) = capture.size()
+    {
+        let (x, y, w, h) = crate::ocr::probe::probe_rect(width, height);
         let _ = capture.grab();
+        let _ = capture.grab_region(x, y, w, h);
     }
     let mut lcu = LcuClient::new()?;
 
@@ -43,7 +47,6 @@ fn run(sender: Sender<OverlayUpdate>, resources: PathBuf) -> anyhow::Result<()> 
     let mut next_phase_check = Instant::now();
     let mut active_until = Instant::now();
     let mut last_complete: Option<Instant> = None;
-    let mut streak = 0usize;
     let mut shown = false;
     let mut announced_localhost_fallback = false;
     let mut last_ocr_log = String::new();
@@ -51,6 +54,9 @@ fn run(sender: Sender<OverlayUpdate>, resources: PathBuf) -> anyhow::Result<()> 
     let mut last_layout_signature = String::new();
     let mut focus_lost_logged = false;
     let mut pending_frame: Option<RawImage> = None;
+    let mut next_probe = Instant::now();
+    let mut next_full_gate = Instant::now();
+    let mut probe_error_logged = false;
 
     loop {
         let now = Instant::now();
@@ -81,11 +87,12 @@ fn run(sender: Sender<OverlayUpdate>, resources: PathBuf) -> anyhow::Result<()> 
             }
             active_until = Instant::now();
             last_complete = None;
-            streak = 0;
             last_ocr_log.clear();
             last_layout = None;
             last_layout_signature.clear();
             pending_frame = None;
+            next_probe = Instant::now();
+            next_full_gate = Instant::now();
             std::thread::sleep(Duration::from_millis(250));
             continue;
         }
@@ -102,11 +109,12 @@ fn run(sender: Sender<OverlayUpdate>, resources: PathBuf) -> anyhow::Result<()> 
                 shown = false;
             }
             last_complete = None;
-            streak = 0;
             last_ocr_log.clear();
             last_layout = None;
             last_layout_signature.clear();
             pending_frame = None;
+            next_probe = Instant::now();
+            next_full_gate = Instant::now();
             std::thread::sleep(Duration::from_millis(250));
             continue;
         }
@@ -117,6 +125,12 @@ fn run(sender: Sender<OverlayUpdate>, resources: PathBuf) -> anyhow::Result<()> 
 
         if capture.is_none() {
             capture = Capture::primary().ok();
+            if let Some(capture) = &capture
+                && let Ok((width, height)) = capture.size()
+            {
+                let (x, y, w, h) = crate::ocr::probe::probe_rect(width, height);
+                let _ = capture.grab_region(x, y, w, h);
+            }
         }
         let Some(capture) = capture.as_ref() else {
             logging::write("[capture] no capture source available");
@@ -124,28 +138,27 @@ fn run(sender: Sender<OverlayUpdate>, resources: PathBuf) -> anyhow::Result<()> 
             continue;
         };
 
-        let started = Instant::now();
-        let frame = if let Some(frame) = pending_frame.take() {
-            frame
-        } else {
-            match capture.grab() {
-                Ok(frame) => frame,
-                Err(error) => {
-                    logging::write(&format!("[capture] {error:#}"));
-                    std::thread::sleep(Duration::from_millis(1000));
-                    continue;
-                }
-            }
-        };
-
         let active = Instant::now() < active_until;
         if active {
+            let started = Instant::now();
+            let frame = if let Some(frame) = pending_frame.take() {
+                frame
+            } else {
+                match capture.grab() {
+                    Ok(frame) => frame,
+                    Err(error) => {
+                        logging::write(&format!("[capture] {error:#}"));
+                        std::thread::sleep(Duration::from_millis(1000));
+                        continue;
+                    }
+                }
+            };
+
             match analyze(&frame, &table, &mut engine) {
                 Ok(result) if result.is_augment_phase => {
                     let now = Instant::now();
                     last_complete = Some(now);
                     active_until = now + ACTIVE_HOLD;
-                    streak = 0;
                     let signature = result
                         .augments
                         .iter()
@@ -198,7 +211,9 @@ fn run(sender: Sender<OverlayUpdate>, resources: PathBuf) -> anyhow::Result<()> 
                         last_layout_signature.clear();
                         last_ocr_log.clear();
                         active_until = Instant::now();
-                        streak = 0;
+                        pending_frame = None;
+                        next_probe = Instant::now();
+                        next_full_gate = Instant::now();
                     } else {
                         if result.card_count > 0 {
                             let signature = result
@@ -223,6 +238,9 @@ fn run(sender: Sender<OverlayUpdate>, resources: PathBuf) -> anyhow::Result<()> 
                             if completed.elapsed() > ACTIVE_HOLD {
                                 active_until = Instant::now();
                                 last_complete = None;
+                                pending_frame = None;
+                                next_probe = Instant::now();
+                                next_full_gate = Instant::now();
                             }
                         }
                     }
@@ -233,25 +251,51 @@ fn run(sender: Sender<OverlayUpdate>, resources: PathBuf) -> anyhow::Result<()> 
             }
             sleep_remaining(started, ACTIVE_INTERVAL);
         } else {
+            // Cheap high-frequency probe: only a small region around the card
+            // tops, 10 times per second. A full frame is captured only when the
+            // probe fires (or as a once-per-second safety fallback).
+            let now = Instant::now();
+            if now < next_probe {
+                std::thread::sleep(next_probe - now);
+                continue;
+            }
+            next_probe = now + PROBE_INTERVAL;
+
+            let (width, height) = capture.size()?;
+            let (px, py, pw, ph) = crate::ocr::probe::probe_rect(width, height);
+            let probe_hit = match capture.grab_region(px, py, pw, ph) {
+                Ok(region) => crate::ocr::probe::augment_probe(&region),
+                Err(error) => {
+                    if !probe_error_logged {
+                        logging::write(&format!("[probe] {error:#}"));
+                        probe_error_logged = true;
+                    }
+                    false
+                }
+            };
+            let fallback_due = now >= next_full_gate;
+            if !probe_hit && !fallback_due {
+                continue;
+            }
+
+            let started = Instant::now();
+            let frame = match capture.grab() {
+                Ok(frame) => frame,
+                Err(error) => {
+                    logging::write(&format!("[capture] {error:#}"));
+                    std::thread::sleep(Duration::from_millis(1000));
+                    continue;
+                }
+            };
             let gate_frame = frame.resize(640, 360);
             let result = gate(&gate_frame);
-            let mut just_activated = false;
+            next_full_gate = now + FULL_GATE_FALLBACK;
             if result.likely && result.reroll_visible {
-                streak += 1;
-                if streak >= CANDIDATE_STREAK {
-                    active_until = Instant::now() + ACTIVE_HOLD;
-                    streak = 0;
-                    just_activated = true;
-                }
-            } else {
-                streak = 0;
-            }
-            if just_activated {
-                // Reuse the full frame we just captured instead of waiting for
-                // the next interval and grabbing another one.
+                active_until = Instant::now() + ACTIVE_HOLD;
                 pending_frame = Some(frame);
+                // No sleep: the next iteration analyzes this exact frame.
             } else {
-                sleep_remaining(started, GATE_INTERVAL);
+                sleep_remaining(started, PROBE_INTERVAL);
             }
         }
     }

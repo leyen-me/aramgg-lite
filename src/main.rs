@@ -10,7 +10,7 @@ mod worker;
 
 use anyhow::{Context, Result, bail};
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 fn main() -> Result<()> {
     logging::init();
@@ -63,6 +63,25 @@ fn main() -> Result<()> {
         Some("windows") => run_windows(),
         Some("focus") => {
             println!("{}", capture::foreground_window_title());
+            Ok(())
+        }
+        Some("probe-bench") => run_probe_bench(),
+        Some("probe-image") => {
+            let path = args
+                .get(1)
+                .context("usage: aramgg-lite probe-image <image>")?;
+            let image = image_raw::RawImage::from_path(path)?;
+            let (x, y, width, height) =
+                ocr::probe::probe_rect(image.width as u32, image.height as u32);
+            let region = image.crop(x as f64, y as f64, width as f64, height as f64);
+            println!(
+                "probe={} region={}x{} at {},{}",
+                ocr::probe::augment_probe(&region),
+                width,
+                height,
+                x,
+                y
+            );
             Ok(())
         }
         Some("layouts") => {
@@ -244,6 +263,64 @@ fn run_preview() -> Result<()> {
     let position = [monitor_x as f32 / scale, monitor_y as f32 / scale + 56.0];
     overlay::run(receiver, position, size)
         .map_err(|error| anyhow::anyhow!("overlay failed: {error}"))
+}
+
+fn run_probe_bench() -> Result<()> {
+    let capture = capture::Capture::primary()?;
+    let (width, height) = capture.size()?;
+    let regions = [
+        (
+            width * 8 / 100,
+            height * 8 / 100,
+            width * 84 / 100,
+            height * 30 / 100,
+        ),
+        (
+            width * 20 / 100,
+            height * 8 / 100,
+            width * 60 / 100,
+            height * 30 / 100,
+        ),
+        (
+            width * 30 / 100,
+            height * 8 / 100,
+            width * 40 / 100,
+            height * 25 / 100,
+        ),
+        (
+            width * 37 / 100,
+            height * 10 / 100,
+            width * 26 / 100,
+            height * 20 / 100,
+        ),
+    ];
+    println!("monitor {width}x{height}");
+    for (index, region) in regions.iter().enumerate() {
+        let mut best = Duration::from_secs(10);
+        for _ in 0..3 {
+            let started = Instant::now();
+            let image = capture.grab_region(region.0, region.1, region.2, region.3)?;
+            best = best.min(started.elapsed());
+            if index == 0 {
+                println!("first region {}: {}x{}", index, image.width, image.height);
+            }
+        }
+        println!(
+            "region {index}: best {best:?} size {}x{}",
+            region.2, region.3
+        );
+    }
+    for index in 0..3 {
+        let started = Instant::now();
+        let image = capture.grab()?;
+        println!(
+            "full   {index}: {:?} ({}x{})",
+            started.elapsed(),
+            image.width,
+            image.height
+        );
+    }
+    Ok(())
 }
 
 fn run_layouts(path: PathBuf) -> Result<()> {

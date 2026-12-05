@@ -24,16 +24,32 @@ impl Capture {
             .monitor
             .capture_image()
             .context("screen capture failed")?;
-        let (width, height) = image.dimensions();
-        let mut data = Vec::with_capacity((width * height * 3) as usize);
-        for pixel in image.pixels() {
-            let [r, g, b, _] = pixel.0;
-            data.push(r);
-            data.push(g);
-            data.push(b);
-        }
-        Ok(RawImage::from_rgb(width as usize, height as usize, data))
+        Ok(rgba_to_raw(image))
     }
+
+    pub fn grab_region(&self, x: u32, y: u32, width: u32, height: u32) -> Result<RawImage> {
+        let image = self
+            .monitor
+            .capture_region(x, y, width, height)
+            .context("region capture failed")?;
+        Ok(rgba_to_raw(image))
+    }
+
+    pub fn size(&self) -> Result<(u32, u32)> {
+        Ok((self.monitor.width()?, self.monitor.height()?))
+    }
+}
+
+fn rgba_to_raw(image: image::RgbaImage) -> RawImage {
+    let (width, height) = image.dimensions();
+    let mut data = Vec::with_capacity((width * height * 3) as usize);
+    for pixel in image.pixels() {
+        let [r, g, b, _] = pixel.0;
+        data.push(r);
+        data.push(g);
+        data.push(b);
+    }
+    RawImage::from_rgb(width as usize, height as usize, data)
 }
 
 pub type WindowInfo = (String, String, bool, u32, u32);

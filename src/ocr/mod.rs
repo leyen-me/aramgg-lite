@@ -5,3 +5,4 @@ pub mod frame_gate;
 pub mod layout;
 pub mod matcher;
 pub mod preprocess;
+pub mod probe;
