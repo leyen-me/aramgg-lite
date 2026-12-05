@@ -1,0 +1,165 @@
+use std::path::PathBuf;
+use std::sync::mpsc::Sender;
+use std::time::{Duration, Instant};
+
+use crate::analyze::{AnalysisResult, analyze, gate};
+use crate::capture::Capture;
+use crate::data::AugmentTable;
+use crate::lcu::LcuClient;
+use crate::logging;
+use crate::ocr::engine::RecEngine;
+use crate::overlay::{OverlayUpdate, SlotView};
+
+const PHASE_POLL_INTERVAL: Duration = Duration::from_secs(2);
+const GATE_INTERVAL: Duration = Duration::from_millis(1500);
+const ACTIVE_INTERVAL: Duration = Duration::from_millis(500);
+const ACTIVE_HOLD: Duration = Duration::from_secs(10);
+const OVERLAY_GRACE: Duration = Duration::from_secs(5);
+const CANDIDATE_STREAK: usize = 2;
+
+pub fn spawn(sender: Sender<OverlayUpdate>, resources: PathBuf) {
+    std::thread::spawn(move || {
+        if let Err(error) = run(sender, resources) {
+            logging::write(&format!("worker stopped: {error:#}"));
+        }
+    });
+}
+
+fn run(sender: Sender<OverlayUpdate>, resources: PathBuf) -> anyhow::Result<()> {
+    let table = AugmentTable::load(resources.join("augments.json"))?;
+    let mut engine = RecEngine::new(
+        resources.join("ocr").join("rec.onnx"),
+        resources.join("ocr").join("rec.yml"),
+    )?;
+    let mut capture: Option<Capture> = None;
+    let mut lcu = LcuClient::new()?;
+
+    let mut phase = String::new();
+    let mut next_phase_check = Instant::now();
+    let mut active_until = Instant::now();
+    let mut last_complete: Option<Instant> = None;
+    let mut streak = 0usize;
+    let mut shown = false;
+    let mut announced_localhost_fallback = false;
+
+    loop {
+        let now = Instant::now();
+        if now >= next_phase_check {
+            match lcu.phase() {
+                Ok(current) => {
+                    if current != phase {
+                        logging::write(&format!("[lcu] phase -> {current}"));
+                        // Re-evaluate the capture source when a new game starts.
+                        if current == "InProgress" {
+                            capture = None;
+                        }
+                    }
+                    phase = current;
+                    announced_localhost_fallback = false;
+                }
+                Err(error) => {
+                    if !announced_localhost_fallback {
+                        logging::write(&format!("[lcu] {error:#}"));
+                        announced_localhost_fallback = true;
+                    }
+                    phase = "Unavailable".to_string();
+                }
+            }
+            next_phase_check = Instant::now() + PHASE_POLL_INTERVAL;
+        }
+
+        if phase != "InProgress" {
+            if shown {
+                let _ = sender.send(OverlayUpdate::Hide);
+                shown = false;
+            }
+            active_until = Instant::now();
+            last_complete = None;
+            streak = 0;
+            std::thread::sleep(Duration::from_millis(250));
+            continue;
+        }
+
+        if capture.is_none() {
+            capture = Capture::primary().ok();
+        }
+        let Some(capture) = capture.as_ref() else {
+            logging::write("[capture] no capture source available");
+            std::thread::sleep(Duration::from_millis(1000));
+            continue;
+        };
+
+        let started = Instant::now();
+        let frame = match capture.grab() {
+            Ok(frame) => frame,
+            Err(error) => {
+                logging::write(&format!("[capture] {error:#}"));
+                std::thread::sleep(Duration::from_millis(1000));
+                continue;
+            }
+        };
+
+        let active = Instant::now() < active_until;
+        if active {
+            match analyze(&frame, &table, &mut engine) {
+                Ok(result) if result.is_augment_phase => {
+                    let now = Instant::now();
+                    last_complete = Some(now);
+                    active_until = now + ACTIVE_HOLD;
+                    streak = 0;
+                    let _ = sender.send(OverlayUpdate::Show(to_slots(&result)));
+                    shown = true;
+                }
+                Ok(_result) => {
+                    if let Some(completed) = last_complete {
+                        if shown && completed.elapsed() > OVERLAY_GRACE {
+                            let _ = sender.send(OverlayUpdate::Hide);
+                            shown = false;
+                        }
+                        if completed.elapsed() > ACTIVE_HOLD {
+                            active_until = Instant::now();
+                            last_complete = None;
+                        }
+                    }
+                }
+                Err(error) => {
+                    logging::write(&format!("[ocr] {error:#}"));
+                }
+            }
+            sleep_remaining(started, ACTIVE_INTERVAL);
+        } else {
+            let gate_frame = frame.resize(640, 360);
+            let result = gate(&gate_frame);
+            if result.likely && result.reroll_visible {
+                streak += 1;
+                if streak >= CANDIDATE_STREAK {
+                    active_until = Instant::now() + ACTIVE_HOLD;
+                    streak = 0;
+                }
+            } else {
+                streak = 0;
+            }
+            sleep_remaining(started, GATE_INTERVAL);
+        }
+    }
+}
+
+fn to_slots(result: &AnalysisResult) -> Vec<SlotView> {
+    result
+        .augments
+        .iter()
+        .map(|augment| SlotView {
+            name: augment.name.clone(),
+            win_rate: augment.win_rate,
+            pick_rate: augment.pick_rate,
+            tier: augment.tier,
+            rarity: augment.rarity,
+        })
+        .collect()
+}
+
+fn sleep_remaining(started: Instant, interval: Duration) {
+    if let Some(remaining) = interval.checked_sub(started.elapsed()) {
+        std::thread::sleep(remaining);
+    }
+}

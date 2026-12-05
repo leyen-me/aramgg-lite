@@ -1,0 +1,121 @@
+# ARAMGG Lite
+
+英雄联盟极地大乱斗（ARAM / 海克斯大乱斗）的海克斯 OCR 提示工具，用 Rust 重写的极简版本。
+
+只保留原项目最核心的一条链路：
+
+```text
+LCU gameflow(InProgress) -> 截屏 -> 卡框/标题门禁 -> PaddleOCR rec -> 名称模糊匹配 -> 顶部浮窗(名称 + 胜率)
+```
+
+相比 Electron 版本，去掉了选人推荐、英雄详情、战绩、出装、赛后海报、多语言、自动更新等外围功能，体积从 150MB+ 降到约 58MB（单 exe 41MB + 模型 17MB + 数据 0.4MB）。
+
+## 功能
+
+- 自动发现 LCU（进程命令行 → `lockfile` → Riot 安装清单 → `LeagueClientUx.log` 兜底），兼容 WeGame / 中文安装路径，只在 `InProgress` 阶段工作。
+- 屏幕中央三/四张海克斯卡识别，卡位顺序固定为左、中、右。
+- PaddleOCR `PP-OCRv5_mobile_rec` ONNX 模型，仅使用识别模型，不跑检测模型。
+- 识别结果按编辑距离匹配海克斯名称，兼容 1 个字的识别误差。
+- 顶部透明置顶浮窗显示：名称、胜率、选取率、梯队、稀有度颜色。
+- 点击穿透，不抢游戏焦点；reroll/切换动画期间保留上一轮完整结果 5 秒。
+- 全局热键：`Ctrl+Alt+H` 显示/隐藏，`Ctrl+Alt+Q` 退出。
+
+## 构建
+
+需要 Rust 1.92+（使用 `edition = "2024"`）。
+
+```powershell
+cargo build --release
+```
+
+产物：`target/release/aramgg-lite.exe`。运行时需要同目录下的 `resources/`：
+
+```text
+aramgg-lite.exe
+resources/
+  augments.json
+  ocr/
+    rec.onnx
+    rec.yml
+```
+
+打包脚本会自动组装 `dist/aramgg-lite/`：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/package.ps1
+```
+
+## 运行
+
+```powershell
+# 正常启动：LCU + 截屏 + OCR + 浮窗
+.\aramgg-lite.exe
+
+# 检查 LCU 发现与当前阶段（排查用）
+.\aramgg-lite.exe lcu
+
+# 只截一张图并打印门禁结果（调试用）
+.\aramgg-lite.exe capture screen.png
+
+# 对单张图片跑完整识别
+.\aramgg-lite.exe analyze path\to\image.png
+
+# 用自带 fixtures 做回归
+.\aramgg-lite.exe bench tests\fixtures
+
+# 预览浮窗样式（不需要游戏）
+.\aramgg-lite.exe preview
+```
+
+## 测试
+
+```powershell
+cargo test
+.\target\release\aramgg-lite.exe bench tests\fixtures
+```
+
+`bench` 使用原项目的 5 张真实截图，覆盖三卡、四卡、部分识别、无匹配文本，以及 1024x576 缩放和 640x360 门禁帧。
+
+> `tests/fixtures/` 和 `resources/augments.json` 来自原项目，仅用于本地回归和个人使用；如果要公开分发这个精简版，请先确认原项目的数据/截图使用条款，或替换成自己的素材。
+
+## 数据与模型
+
+- `resources/ocr/rec.onnx`、`rec.yml`：来自 PaddleOCR `PP-OCRv5_mobile_rec`，Apache-2.0。
+- `resources/augments.json`：ARAMGG 客户端数据快照（16.23.3，234 条海克斯，含胜率/选取率/梯队）。
+
+数据是内置快照，不会自动更新。需要更新时，用新版本客户端的数据替换 `resources/augments.json`，保持顶层 `data` 数组结构即可。原客户端的用户数据通常在：
+
+```text
+<安装目录>/aramgg_client-data/data/versions/<dataVersion>/augments.json
+```
+
+## 结构
+
+```text
+src/
+  main.rs              CLI / 启动入口
+  lcu.rs               LCU 凭据发现与 gameflow 轮询（只读）
+  capture.rs           xcap 主显示器截图
+  worker.rs            阶段 -> 截屏 -> OCR -> 浮窗 状态机
+  analyze.rs           识别编排、结果结构、fixture bench
+  image_raw.rs         RGB 图像裁剪/缩放/锐化
+  overlay.rs           egui 透明置顶点击穿透浮窗 + 全局热键
+  ocr/
+    layout.rs          3/4 卡布局比例
+    frame_gate.rs      卡片边框像素门禁
+    activity.rs        标题活跃度 / reroll 按钮门禁
+    preprocess.rs      标题裁剪与 rec 张量预处理
+    engine.rs          ort + CTC 解码
+    matcher.rs         名称归一化与模糊匹配
+```
+
+## 已知限制
+
+- 浮窗只能覆盖**无边框全屏**（游戏内容铺满整个显示器）；独占全屏下 Windows 不允许其他窗口覆盖，窗口化游戏会截到桌面背景，卡位比例也会失准。
+- 截屏取主显示器。卡位比例按 16:9 设计，超宽屏或非 16:9 需要重新校准 `src/ocr/layout.rs`。
+- 数据快照会随版本变旧；胜率用于横向比较仍然够用。
+- 只读 LCU，不注入游戏、不读取内存、不模拟操作。
+
+## 致谢
+
+布局比例、门禁阈值、匹配算法和 fixtures 来自 [aramgg_client](https://github.com/valkia/aramgg_client)，本项目只是把它最核心的海克斯识别链路用 Rust 重新实现。

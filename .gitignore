@@ -1,0 +1,6 @@
+/target
+/dist
+/out
+*.log
+/screen-test.png
+/preview-screen.png

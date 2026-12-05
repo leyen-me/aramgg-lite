@@ -1,0 +1,256 @@
+mod analyze;
+mod capture;
+mod data;
+mod image_raw;
+mod lcu;
+mod logging;
+mod ocr;
+mod overlay;
+mod worker;
+
+use anyhow::{Context, Result, bail};
+use std::path::PathBuf;
+use std::time::Instant;
+
+fn main() -> Result<()> {
+    logging::init();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if matches!(
+        args.first().map(String::as_str),
+        None | Some("run") | Some("preview")
+    ) {
+        #[cfg(windows)]
+        logging::hide_owned_console();
+    }
+    if matches!(args.first().map(String::as_str), None | Some("run"))
+        && !logging::acquire_single_instance()
+    {
+        logging::write("another ARAMGG Lite instance is already running; exiting.");
+        return Ok(());
+    }
+    match args.first().map(String::as_str) {
+        Some("analyze") => {
+            let path = args.get(1).context("usage: aramgg-lite analyze <image>")?;
+            run_analyze(PathBuf::from(path))
+        }
+        Some("gate") => {
+            let path = args.get(1).context("usage: aramgg-lite gate <image>")?;
+            run_gate(PathBuf::from(path))
+        }
+        Some("bench") => {
+            let dir = args
+                .get(1)
+                .context("usage: aramgg-lite bench <fixture-dir>")?;
+            run_bench(PathBuf::from(dir))
+        }
+        Some("dump") => {
+            let path = args
+                .get(1)
+                .context("usage: aramgg-lite dump <image> <out-dir>")?;
+            let out = args
+                .get(2)
+                .context("usage: aramgg-lite dump <image> <out-dir>")?;
+            run_dump(PathBuf::from(path), PathBuf::from(out))
+        }
+        Some("capture") => {
+            let out = args
+                .get(1)
+                .context("usage: aramgg-lite capture <out.png>")?;
+            run_capture(PathBuf::from(out))
+        }
+        Some("preview") => run_preview(),
+        Some("lcu") => run_lcu(),
+        Some("run") | None => run_app(),
+        Some(other) => {
+            eprintln!("unknown command: {other}");
+            print_help();
+            Ok(())
+        }
+    }
+}
+
+fn print_help() {
+    println!("aramgg-lite");
+    println!("  run               start the LCU + OCR + overlay loop (default)");
+    println!("  lcu               discover LCU credentials and print the current phase");
+    println!("  analyze <image>   run the full augment recognition pipeline");
+    println!("  gate <image>      run the cheap pixel gate only");
+    println!("  bench <dir>       run the fixture manifest under <dir>");
+    println!("  capture <out.png> grab the primary monitor and print the gate result");
+    println!("  dump <image> <dir> write the three prepared OCR crops");
+}
+
+fn resources_dir() -> Result<PathBuf> {
+    let exe = std::env::current_exe()?;
+    let candidates = [
+        exe.parent().map(|dir| dir.join("resources")),
+        Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources")),
+    ];
+    for candidate in candidates.into_iter().flatten() {
+        if candidate.join("ocr").join("rec.onnx").exists() {
+            return Ok(candidate);
+        }
+    }
+    bail!("resources directory with ocr/rec.onnx not found")
+}
+
+fn run_analyze(path: PathBuf) -> Result<()> {
+    let resources = resources_dir()?;
+    let augments = data::AugmentTable::load(resources.join("augments.json"))?;
+    let mut engine = ocr::engine::RecEngine::new(
+        resources.join("ocr").join("rec.onnx"),
+        resources.join("ocr").join("rec.yml"),
+    )?;
+    let image = image_raw::RawImage::from_path(&path)?;
+    let started = Instant::now();
+    let result = analyze::analyze(&image, &augments, &mut engine)?;
+    let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+    println!("{}", serde_json::to_string_pretty(&result)?);
+    eprintln!(
+        "{}x{} slots={} cards={} elapsed={elapsed:.1}ms",
+        image.width,
+        image.height,
+        result.slot_count,
+        result.augments.len()
+    );
+    Ok(())
+}
+
+fn run_gate(path: PathBuf) -> Result<()> {
+    let image = image_raw::RawImage::from_path(&path)?;
+    let started = Instant::now();
+    let result = analyze::gate(&image);
+    let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+    println!("{}", serde_json::to_string_pretty(&result)?);
+    eprintln!("{}x{} elapsed={elapsed:.1}ms", image.width, image.height);
+    Ok(())
+}
+
+fn run_dump(path: PathBuf, out: PathBuf) -> Result<()> {
+    std::fs::create_dir_all(&out)?;
+    let image = image_raw::RawImage::from_path(&path)?;
+    let layout =
+        ocr::frame_gate::detect_layout(&image).unwrap_or(ocr::layout::LEGACY_THREE_CARD_LAYOUT);
+    let rows = ocr::preprocess::title_rows(&image, layout);
+    for row in &rows {
+        let raw_path = out.join(format!("slot-{}-raw.png", row.slot + 1));
+        image_raw::debug_write(&row.raw, &raw_path)?;
+        let rec = ocr::preprocess::to_rec_tensor(&row.raw);
+        let rec_image = image_raw::RawImage::from_rgb(rec.width, rec.height, {
+            let mut rgb = Vec::with_capacity(rec.width * rec.height * 3);
+            let plane = rec.width * rec.height;
+            for index in 0..plane {
+                let b = ((rec.data[index] * 0.5 + 0.5) * 255.0).clamp(0.0, 255.0) as u8;
+                let g = ((rec.data[plane + index] * 0.5 + 0.5) * 255.0).clamp(0.0, 255.0) as u8;
+                let r = ((rec.data[plane * 2 + index] * 0.5 + 0.5) * 255.0).clamp(0.0, 255.0) as u8;
+                rgb.push(r);
+                rgb.push(g);
+                rgb.push(b);
+            }
+            rgb
+        });
+        image_raw::debug_write(
+            &rec_image,
+            out.join(format!("slot-{}-rec.png", row.slot + 1)),
+        )?;
+        println!(
+            "slot {} rect={:?} raw={}x{} rec={}x{}",
+            row.slot + 1,
+            row.rect,
+            row.raw.width,
+            row.raw.height,
+            rec.width,
+            rec.height
+        );
+    }
+    Ok(())
+}
+
+fn run_app() -> Result<()> {
+    let resources = resources_dir()?;
+    let (sender, receiver) = std::sync::mpsc::channel();
+    worker::spawn(sender, resources);
+
+    let (monitor_x, monitor_y, monitor_width, _monitor_height) =
+        capture::primary_monitor_bounds().unwrap_or((0, 0, 1920, 1080));
+    let size = [940.0_f32, 96.0_f32];
+    let position = [
+        monitor_x as f32 + (monitor_width as f32 - size[0]) / 2.0,
+        monitor_y as f32 + 64.0,
+    ];
+
+    logging::write("ARAMGG Lite running. Ctrl+Alt+H toggles the overlay, Ctrl+Alt+Q quits.");
+    overlay::run(receiver, position, size)
+        .map_err(|error| anyhow::anyhow!("overlay failed: {error}"))
+}
+
+fn run_lcu() -> Result<()> {
+    let auth = lcu::discover_auth()?;
+    println!("discovered LCU on port {}", auth.port);
+    let phase = lcu::probe_phase(&auth)?;
+    println!("gameflow phase: {phase}");
+    Ok(())
+}
+
+fn run_preview() -> Result<()> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    sender.send(overlay::OverlayUpdate::Show(vec![
+        overlay::SlotView {
+            name: "裁决使".into(),
+            win_rate: Some(0.556),
+            pick_rate: Some(0.268),
+            tier: Some(3),
+            rarity: 1,
+        },
+        overlay::SlotView {
+            name: "超凡邪恶".into(),
+            win_rate: Some(0.512),
+            pick_rate: Some(0.194),
+            tier: Some(2),
+            rarity: 2,
+        },
+        overlay::SlotView {
+            name: "神射法师".into(),
+            win_rate: Some(0.487),
+            pick_rate: Some(0.133),
+            tier: Some(5),
+            rarity: 0,
+        },
+    ]))?;
+
+    let (monitor_x, monitor_y, monitor_width, _monitor_height) =
+        capture::primary_monitor_bounds().unwrap_or((0, 0, 1920, 1080));
+    let size = [940.0_f32, 96.0_f32];
+    let position = [
+        monitor_x as f32 + (monitor_width as f32 - size[0]) / 2.0,
+        monitor_y as f32 + 64.0,
+    ];
+    overlay::run(receiver, position, size)
+        .map_err(|error| anyhow::anyhow!("overlay failed: {error}"))
+}
+
+fn run_capture(out: PathBuf) -> Result<()> {
+    let capture = capture::Capture::primary()?;
+    let image = capture.grab()?;
+    image_raw::debug_write(&image, &out)?;
+    let gate_frame = image.resize(640, 360);
+    let result = analyze::gate(&gate_frame);
+    println!("{}", serde_json::to_string_pretty(&result)?);
+    eprintln!(
+        "captured {}x{} -> {}",
+        image.width,
+        image.height,
+        out.display()
+    );
+    Ok(())
+}
+
+fn run_bench(dir: PathBuf) -> Result<()> {
+    let resources = resources_dir()?;
+    let augments = data::AugmentTable::load(resources.join("augments.json"))?;
+    let mut engine = ocr::engine::RecEngine::new(
+        resources.join("ocr").join("rec.onnx"),
+        resources.join("ocr").join("rec.yml"),
+    )?;
+    analyze::bench(&dir, &augments, &mut engine)
+}
