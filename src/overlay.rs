@@ -201,13 +201,7 @@ impl eframe::App for OverlayApp {
         if !self.visible || self.manual_hidden {
             return;
         }
-        let best_win_rate = self
-            .slots
-            .iter()
-            .enumerate()
-            .filter_map(|(index, slot)| slot.win_rate.map(|rate| (index, rate)))
-            .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
-            .map(|(index, _)| index);
+        let recommended_index = recommended_slot(&self.slots);
 
         let width = ui.available_width();
         if width <= 0.0 || self.layout.cards.is_empty() {
@@ -226,9 +220,53 @@ impl eframe::App for OverlayApp {
             let rect =
                 egui::Rect::from_min_size(egui::pos2(left, 4.0), egui::vec2(label_width, height));
             ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-                draw_slot(ui, slot, Some(index) == best_win_rate, label_width);
+                draw_slot(ui, slot, Some(index) == recommended_index, label_width);
             });
         }
+    }
+}
+
+/// Recommendation order: lower tier first, then higher win rate, then higher
+/// pick rate. Tier is the data provider's composite ranking and is more stable
+/// than a low-pick-rate win rate alone.
+fn recommended_slot(slots: &[SlotView]) -> Option<usize> {
+    let mut best: Option<usize> = None;
+    for (index, slot) in slots.iter().enumerate() {
+        match best {
+            None => best = Some(index),
+            Some(best_index) => {
+                if slot_is_better(slot, &slots[best_index]) {
+                    best = Some(index);
+                }
+            }
+        }
+    }
+    best
+}
+
+fn slot_is_better(candidate: &SlotView, current: &SlotView) -> bool {
+    let candidate_tier = candidate.tier.unwrap_or(u32::MAX);
+    let current_tier = current.tier.unwrap_or(u32::MAX);
+    if candidate_tier != current_tier {
+        return candidate_tier < current_tier;
+    }
+
+    match (candidate.win_rate, current.win_rate) {
+        (Some(candidate_rate), Some(current_rate)) => {
+            if (candidate_rate - current_rate).abs() > 0.001 {
+                return candidate_rate > current_rate;
+            }
+        }
+        (Some(_), None) => return true,
+        (None, Some(_)) => return false,
+        (None, None) => {}
+    }
+
+    match (candidate.pick_rate, current.pick_rate) {
+        (Some(candidate_rate), Some(current_rate)) => candidate_rate > current_rate,
+        (Some(_), None) => true,
+        (None, Some(_)) => false,
+        (None, None) => false,
     }
 }
 
@@ -268,12 +306,29 @@ fn draw_slot(ui: &mut egui::Ui, slot: &SlotView, best: bool, label_width: f32) {
                 ui.painter().rect_filled(rect, 2.0, stripe);
                 ui.add_space(8.0);
                 ui.vertical(|ui| {
-                    ui.label(
-                        egui::RichText::new(&slot.name)
-                            .size(19.0)
-                            .strong()
-                            .color(name_color),
-                    );
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(&slot.name)
+                                .size(19.0)
+                                .strong()
+                                .color(name_color),
+                        );
+                        if best {
+                            ui.add_space(6.0);
+                            egui::Frame::NONE
+                                .fill(egui::Color32::from_rgb(244, 204, 108))
+                                .corner_radius(4)
+                                .inner_margin(egui::Margin::symmetric(5, 1))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        egui::RichText::new("推荐")
+                                            .size(10.0)
+                                            .strong()
+                                            .color(egui::Color32::from_rgb(40, 30, 10)),
+                                    );
+                                });
+                        }
+                    });
                     let win = slot
                         .win_rate
                         .map(|rate| {
