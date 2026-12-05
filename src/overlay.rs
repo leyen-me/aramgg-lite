@@ -218,8 +218,10 @@ impl eframe::App for OverlayApp {
             let right = (right_norm * width).min(width);
             let label_width = (right - left).max(80.0);
             let left = left.min((width - label_width).max(0.0));
-            let rect =
-                egui::Rect::from_min_size(egui::pos2(left, 4.0), egui::vec2(label_width, height));
+            let rect = egui::Rect::from_min_size(
+                egui::pos2(left, LABEL_TOP),
+                egui::vec2(label_width, height),
+            );
             ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
                 draw_slot(ui, slot, Some(index) == recommended_index);
             });
@@ -298,6 +300,9 @@ mod hextech {
 
 const SLOT_HEIGHT: f32 = 66.0;
 const SLOT_CHAMFER: f32 = 9.0;
+/// Gap above each card inside the overlay strip. Small values push the cards
+/// towards the top of the screen, away from the in-game augment cards below.
+const LABEL_TOP: f32 = 32.0;
 
 fn chamfered(rect: egui::Rect, chamfer: f32) -> Vec<egui::Pos2> {
     let c = chamfer.min(rect.height() / 2.0).min(rect.width() / 2.0);
