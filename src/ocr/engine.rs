@@ -14,6 +14,7 @@ pub struct RecEngine {
     _environment: ort::environment::Environment,
     session: Session,
     dictionary: Vec<String>,
+    warned_class_mismatch: bool,
 }
 
 impl RecEngine {
@@ -40,6 +41,7 @@ impl RecEngine {
             _environment: environment,
             session,
             dictionary,
+            warned_class_mismatch: false,
         })
     }
 
@@ -62,11 +64,16 @@ impl RecEngine {
             [time, classes] => (*time, *classes),
             _ => return Err(anyhow!("unexpected OCR output shape {dims:?}")),
         };
-        if classes != self.dictionary.len() + 1 {
-            eprintln!(
-                "warning: OCR output classes ({classes}) do not match dictionary ({})",
-                self.dictionary.len() + 1
-            );
+        // PP-OCRv5 appends a space class after the character dictionary, so the
+        // model usually has dict + blank + space classes. Accept both shapes.
+        let space_class = self.dictionary.len() + 1;
+        let has_space_class = classes == self.dictionary.len() + 2;
+        if classes != self.dictionary.len() + 1 && !has_space_class && !self.warned_class_mismatch {
+            self.warned_class_mismatch = true;
+            crate::logging::write(&format!(
+                "warning: OCR output classes ({classes}) do not match dictionary ({} entries)",
+                self.dictionary.len()
+            ));
         }
 
         let mut text = String::new();
@@ -81,11 +88,12 @@ impl RecEngine {
                     best_index = index;
                 }
             }
-            if best_index != 0
-                && best_index != previous
-                && let Some(character) = self.dictionary.get(best_index - 1)
-            {
-                text.push_str(character);
+            if best_index != 0 && best_index != previous {
+                if has_space_class && best_index == space_class {
+                    text.push(' ');
+                } else if let Some(character) = self.dictionary.get(best_index - 1) {
+                    text.push_str(character);
+                }
             }
             previous = best_index;
         }

@@ -66,6 +66,7 @@ pub struct OverlayApp {
     layout: OverlayLayout,
     visible: bool,
     last_applied_visible: bool,
+    visibility_initialized: bool,
     manual_hidden: bool,
     _hotkey_manager: Option<GlobalHotKeyManager>,
     quit_hotkey_id: Option<u32>,
@@ -106,12 +107,17 @@ impl OverlayApp {
             }
         }
 
+        // eframe can still present the window on the first frame even when
+        // `with_visible(false)` is set, so hide it explicitly before any paint.
+        context.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+
         Self {
             receiver,
             slots: Vec::new(),
             layout: OverlayLayout::empty(),
             visible: false,
             last_applied_visible: false,
+            visibility_initialized: false,
             manual_hidden: false,
             _hotkey_manager: hotkey_manager,
             quit_hotkey_id,
@@ -159,8 +165,9 @@ impl eframe::App for OverlayApp {
         }
 
         let want_visible = self.visible && !self.manual_hidden;
-        if want_visible != self.last_applied_visible {
+        if !self.visibility_initialized || want_visible != self.last_applied_visible {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(want_visible));
+            self.visibility_initialized = true;
             self.last_applied_visible = want_visible;
         }
 
