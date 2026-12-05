@@ -1,6 +1,7 @@
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
@@ -8,6 +9,13 @@ use std::time::Duration;
 
 const DEFAULT_DATA_ORIGIN: &str = "https://data.dtodo.cn";
 const DATA_API_PREFIX: &str = "/api/client/v1";
+
+pub fn data_origin() -> String {
+    std::env::var("ARAMGG_DATA_API_ORIGIN")
+        .unwrap_or_else(|_| DEFAULT_DATA_ORIGIN.to_string())
+        .trim_end_matches('/')
+        .to_string()
+}
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -20,6 +28,12 @@ pub struct AugmentStats {
     pub pick_rate: Option<f64>,
     #[serde(default)]
     pub games: Option<u64>,
+    #[serde(default)]
+    pub wins: Option<u64>,
+    #[serde(default)]
+    pub rank: Option<u32>,
+    #[serde(default)]
+    pub total: Option<u32>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -195,9 +209,7 @@ pub fn update_once(current_version: Option<&str>, data_dir: &Path) -> Result<Opt
         return Ok(None);
     }
 
-    let origin =
-        std::env::var("ARAMGG_DATA_API_ORIGIN").unwrap_or_else(|_| DEFAULT_DATA_ORIGIN.to_string());
-    let origin = origin.trim_end_matches('/').to_string();
+    let origin = data_origin();
     ensure_trusted_origin(&origin)?;
 
     let client = reqwest::blocking::Client::builder()
@@ -226,6 +238,11 @@ pub fn update_once(current_version: Option<&str>, data_dir: &Path) -> Result<Opt
     }
 
     if !version_is_newer(&config.data_version, current_version) {
+        if let Some(version) = current_version
+            && let Err(error) = ensure_champion_assets(&client, &origin, version, data_dir)
+        {
+            crate::logging::write(&format!("[data] champion assets unavailable: {error:#}"));
+        }
         crate::logging::write(&format!("[data] up to date ({})", config.data_version));
         return Ok(None);
     }
@@ -292,6 +309,10 @@ pub fn update_once(current_version: Option<&str>, data_dir: &Path) -> Result<Opt
         .with_context(|| format!("failed to create {}", version_dir.display()))?;
     let target = version_dir.join("augments.json");
     fs::write(&target, &bytes).with_context(|| format!("failed to write {}", target.display()))?;
+
+    if let Err(error) = ensure_champion_assets(&client, &origin, &config.data_version, data_dir) {
+        crate::logging::write(&format!("[data] champion assets unavailable: {error:#}"));
+    }
 
     crate::logging::write(&format!(
         "[data] updated to {} (patch {}, {} augments)",
@@ -377,4 +398,260 @@ struct RemoteFile {
     url: String,
     bytes: u64,
     hash: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChampionBase {
+    pub id: u32,
+    #[serde(default)]
+    pub alias: String,
+    #[serde(default)]
+    pub name: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct ChampionFile {
+    data: Vec<ChampionBase>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ChampionRoster {
+    by_alias: HashMap<String, u32>,
+    by_name: HashMap<String, u32>,
+}
+
+impl ChampionRoster {
+    pub fn load(path: &Path) -> Result<Self> {
+        let text = fs::read_to_string(path)
+            .with_context(|| format!("failed to read {}", path.display()))?;
+        Self::from_json_text(&text)
+    }
+
+    pub fn from_json_text(text: &str) -> Result<Self> {
+        let file: ChampionFile =
+            serde_json::from_str(text).context("failed to parse champions.json")?;
+        let mut by_alias = HashMap::new();
+        let mut by_name = HashMap::new();
+        for champion in file.data {
+            if !champion.alias.is_empty() {
+                by_alias.insert(champion.alias.to_lowercase(), champion.id);
+            }
+            if !champion.name.is_empty() {
+                by_name.insert(champion.name.to_lowercase(), champion.id);
+            }
+        }
+        Ok(Self { by_alias, by_name })
+    }
+
+    pub fn find(&self, raw: &str) -> Option<u32> {
+        let normalized = raw.trim().to_lowercase();
+        if normalized.is_empty() {
+            return None;
+        }
+        let stripped = normalized
+            .strip_prefix("game_character_displayname_")
+            .unwrap_or(&normalized);
+        self.by_alias
+            .get(stripped)
+            .copied()
+            .or_else(|| self.by_name.get(&normalized).copied())
+    }
+}
+
+pub fn load_champion_roster(data_dir: &Path, version: &str) -> Result<ChampionRoster> {
+    let path = data_dir
+        .join("versions")
+        .join(safe_version_name(version)?)
+        .join("champions.json");
+    ChampionRoster::load(&path)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChampionShardFile {
+    #[serde(default)]
+    pub data_version: Option<String>,
+    #[serde(default)]
+    pub champions: HashMap<String, ChampionDetail>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ChampionDetail {
+    #[serde(default)]
+    pub augments: Vec<ChampionAugment>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ChampionAugment {
+    pub id: u32,
+    #[serde(default)]
+    pub stats: Option<AugmentStats>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ChampionShard {
+    pub data_version: Option<String>,
+    pub champion_id: u32,
+    pub augments: HashMap<u32, AugmentStats>,
+}
+
+impl ChampionShard {
+    pub fn load(path: &Path, champion_id: u32) -> Result<Self> {
+        let text = fs::read_to_string(path)
+            .with_context(|| format!("failed to read {}", path.display()))?;
+        Self::from_json_text(&text, champion_id)
+    }
+
+    pub fn from_json_text(text: &str, champion_id: u32) -> Result<Self> {
+        let file: ChampionShardFile =
+            serde_json::from_str(text).context("failed to parse champion shard")?;
+        let detail = file
+            .champions
+            .get(&champion_id.to_string())
+            .ok_or_else(|| anyhow!("champion {champion_id} not present in shard"))?;
+        let mut augments = HashMap::new();
+        for augment in &detail.augments {
+            if let Some(stats) = &augment.stats {
+                augments.insert(augment.id, stats.clone());
+            }
+        }
+        Ok(Self {
+            data_version: file.data_version,
+            champion_id,
+            augments,
+        })
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ChampionShardIndex {
+    #[serde(default)]
+    shards: Vec<ChampionShardEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ChampionShardEntry {
+    #[serde(default)]
+    champion_ids: Vec<u32>,
+    #[serde(default)]
+    path: String,
+    #[serde(default)]
+    url: String,
+    #[serde(default)]
+    bytes: u64,
+    #[serde(default)]
+    hash: String,
+}
+
+pub fn ensure_champion_assets(
+    client: &reqwest::blocking::Client,
+    origin: &str,
+    version: &str,
+    data_dir: &Path,
+) -> Result<()> {
+    let version_dir = data_dir.join("versions").join(safe_version_name(version)?);
+    fs::create_dir_all(&version_dir)?;
+
+    let champions_path = version_dir.join("champions.json");
+    if !champions_path.is_file() {
+        let url = resolve_url(
+            origin,
+            &format!("{DATA_API_PREFIX}/data/{version}/champions.json"),
+        )?;
+        let bytes = client
+            .get(url)
+            .header("accept", "application/json")
+            .send()
+            .context("champions.json download failed")?
+            .error_for_status()?
+            .bytes()?;
+        serde_json::from_slice::<serde_json::Value>(&bytes)
+            .context("downloaded champions.json is invalid")?;
+        fs::write(&champions_path, &bytes)
+            .with_context(|| format!("failed to write {}", champions_path.display()))?;
+    }
+
+    let shard_dir = version_dir.join("champion-shards");
+    fs::create_dir_all(&shard_dir)?;
+    let index_path = shard_dir.join("index.json");
+    if !index_path.is_file() {
+        let url = resolve_url(
+            origin,
+            &format!("{DATA_API_PREFIX}/data/{version}/champion-shards/index.json"),
+        )?;
+        let bytes = client
+            .get(url)
+            .header("accept", "application/json")
+            .send()
+            .context("champion shard index download failed")?
+            .error_for_status()?
+            .bytes()?;
+        serde_json::from_slice::<ChampionShardIndex>(&bytes)
+            .context("downloaded champion shard index is invalid")?;
+        fs::write(&index_path, &bytes)
+            .with_context(|| format!("failed to write {}", index_path.display()))?;
+    }
+    Ok(())
+}
+
+fn load_shard_index(data_dir: &Path, version: &str) -> Result<ChampionShardIndex> {
+    let path = data_dir
+        .join("versions")
+        .join(safe_version_name(version)?)
+        .join("champion-shards")
+        .join("index.json");
+    let text =
+        fs::read_to_string(&path).with_context(|| format!("failed to read {}", path.display()))?;
+    serde_json::from_str(&text).context("failed to parse champion shard index")
+}
+
+pub fn ensure_champion_shard(
+    client: &reqwest::blocking::Client,
+    origin: &str,
+    version: &str,
+    champion_id: u32,
+    data_dir: &Path,
+) -> Result<Option<ChampionShard>> {
+    ensure_champion_assets(client, origin, version, data_dir)?;
+    let index = load_shard_index(data_dir, version)?;
+    let Some(entry) = index
+        .shards
+        .iter()
+        .find(|entry| entry.champion_ids.contains(&champion_id))
+    else {
+        return Ok(None);
+    };
+    if entry.path.contains("..") || !entry.path.starts_with("champion-shards/") {
+        bail!("unsafe champion shard path");
+    }
+    let version_dir = data_dir.join("versions").join(safe_version_name(version)?);
+    let path = version_dir.join(&entry.path);
+    if !path.is_file() {
+        let url = resolve_url(origin, &entry.url)?;
+        let bytes = client
+            .get(url)
+            .send()
+            .context("champion shard download failed")?
+            .error_for_status()?
+            .bytes()?;
+        if bytes.len() as u64 != entry.bytes {
+            bail!(
+                "champion shard size mismatch: got {} expected {}",
+                bytes.len(),
+                entry.bytes
+            );
+        }
+        let actual = format!("sha256-{:x}", Sha256::digest(&bytes));
+        if !entry.hash.eq_ignore_ascii_case(&actual) {
+            bail!("champion shard hash mismatch");
+        }
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(&path, &bytes).with_context(|| format!("failed to write {}", path.display()))?;
+    }
+    Ok(Some(ChampionShard::load(&path, champion_id)?))
 }

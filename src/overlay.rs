@@ -13,6 +13,7 @@ pub struct SlotView {
     pub pick_rate: Option<f64>,
     pub tier: Option<u32>,
     pub rarity: u32,
+    pub recommend_score: Option<f32>,
 }
 
 #[derive(Debug, Clone)]
@@ -201,7 +202,7 @@ impl eframe::App for OverlayApp {
         if !self.visible || self.manual_hidden {
             return;
         }
-        let recommended_index = recommended_slot(&self.slots);
+        let recommended_index = recommended_index(&self.slots);
 
         let width = ui.available_width();
         if width <= 0.0 || self.layout.cards.is_empty() {
@@ -226,9 +227,19 @@ impl eframe::App for OverlayApp {
     }
 }
 
-/// Recommendation order: lower tier first, then higher win rate, then higher
-/// pick rate. Tier is the data provider's composite ranking and is more stable
-/// than a low-pick-rate win rate alone.
+fn recommended_index(slots: &[SlotView]) -> Option<usize> {
+    let scored = slots
+        .iter()
+        .enumerate()
+        .filter_map(|(index, slot)| slot.recommend_score.map(|score| (index, score)))
+        .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+    scored
+        .map(|(index, _)| index)
+        .or_else(|| recommended_slot(slots))
+}
+
+/// Fallback order when no recommendation score is available: lower tier first,
+/// then higher win rate, then higher pick rate.
 fn recommended_slot(slots: &[SlotView]) -> Option<usize> {
     let mut best: Option<usize> = None;
     for (index, slot) in slots.iter().enumerate() {
@@ -313,7 +324,25 @@ fn draw_slot(ui: &mut egui::Ui, slot: &SlotView, best: bool, label_width: f32) {
                                 .strong()
                                 .color(name_color),
                         );
-                        if best {
+                        if let Some(score) = slot.recommend_score {
+                            let (label, badge_fill, badge_text) = recommend_style(score);
+                            ui.add_space(6.0);
+                            egui::Frame::NONE
+                                .fill(badge_fill)
+                                .corner_radius(4)
+                                .inner_margin(egui::Margin::symmetric(5, 1))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "{label} {:.0}",
+                                            (score * 100.0).round()
+                                        ))
+                                        .size(10.0)
+                                        .strong()
+                                        .color(badge_text),
+                                    );
+                                });
+                        } else if best {
                             ui.add_space(6.0);
                             egui::Frame::NONE
                                 .fill(egui::Color32::from_rgb(244, 204, 108))
@@ -331,13 +360,7 @@ fn draw_slot(ui: &mut egui::Ui, slot: &SlotView, best: bool, label_width: f32) {
                     });
                     let win = slot
                         .win_rate
-                        .map(|rate| {
-                            if best {
-                                format!("★ 胜率 {:.1}%", rate * 100.0)
-                            } else {
-                                format!("胜率 {:.1}%", rate * 100.0)
-                            }
-                        })
+                        .map(|rate| format!("胜率 {:.1}%", rate * 100.0))
                         .unwrap_or_else(|| "胜率 —".to_string());
                     let pick = slot
                         .pick_rate
@@ -352,9 +375,53 @@ fn draw_slot(ui: &mut egui::Ui, slot: &SlotView, best: bool, label_width: f32) {
                             .size(12.5)
                             .color(stat_color),
                     );
+                    if let Some(score) = slot.recommend_score {
+                        let width = ui.available_width().max(1.0);
+                        let (rect, _) =
+                            ui.allocate_exact_size(egui::vec2(width, 3.0), egui::Sense::hover());
+                        ui.painter().rect_filled(
+                            rect,
+                            1.5,
+                            egui::Color32::from_rgba_unmultiplied(255, 255, 255, 28),
+                        );
+                        let filled = egui::Rect::from_min_size(
+                            rect.min,
+                            egui::vec2(width * score.clamp(0.0, 1.0), rect.height()),
+                        );
+                        ui.painter().rect_filled(filled, 1.5, score_color(score));
+                    }
                 });
             });
         });
+}
+
+fn recommend_style(score: f32) -> (&'static str, egui::Color32, egui::Color32) {
+    let dark = egui::Color32::from_rgb(38, 28, 10);
+    if score >= 0.6 {
+        ("必选", egui::Color32::from_rgb(244, 190, 92), dark)
+    } else if score >= 0.5 {
+        ("强", egui::Color32::from_rgb(222, 198, 120), dark)
+    } else if score >= 0.4 {
+        ("推荐", egui::Color32::from_rgb(120, 196, 150), dark)
+    } else if score >= 0.3 {
+        ("可选", egui::Color32::from_rgb(126, 160, 196), dark)
+    } else {
+        ("冷门", egui::Color32::from_rgb(130, 142, 154), dark)
+    }
+}
+
+fn score_color(score: f32) -> egui::Color32 {
+    if score >= 0.6 {
+        egui::Color32::from_rgb(244, 190, 92)
+    } else if score >= 0.5 {
+        egui::Color32::from_rgb(222, 198, 120)
+    } else if score >= 0.4 {
+        egui::Color32::from_rgb(120, 196, 150)
+    } else if score >= 0.3 {
+        egui::Color32::from_rgb(126, 160, 196)
+    } else {
+        egui::Color32::from_rgb(130, 142, 154)
+    }
 }
 
 fn rarity_color(rarity: u32) -> egui::Color32 {

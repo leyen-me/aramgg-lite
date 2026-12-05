@@ -17,6 +17,10 @@ const ACTIVE_INTERVAL: Duration = Duration::from_millis(350);
 const ACTIVE_HOLD: Duration = Duration::from_secs(10);
 const OVERLAY_GRACE: Duration = Duration::from_millis(1500);
 
+struct ChampionContext {
+    shard: crate::data::ChampionShard,
+}
+
 pub fn spawn(sender: Sender<OverlayUpdate>, resources: PathBuf) {
     std::thread::spawn(move || {
         if let Err(error) = run(sender, resources) {
@@ -35,7 +39,7 @@ fn run(sender: Sender<OverlayUpdate>, resources: PathBuf) -> anyhow::Result<()> 
         table.len()
     ));
     let (data_sender, data_receiver) = std::sync::mpsc::channel();
-    crate::data::spawn_updater(data_sender, table.data_version.clone(), data_dir);
+    crate::data::spawn_updater(data_sender, table.data_version.clone(), data_dir.clone());
     let mut engine = RecEngine::new(
         resources.join("ocr").join("rec.onnx"),
         resources.join("ocr").join("rec.yml"),
@@ -50,6 +54,9 @@ fn run(sender: Sender<OverlayUpdate>, resources: PathBuf) -> anyhow::Result<()> 
         let _ = capture.grab_region(x, y, w, h);
     }
     let mut lcu = LcuClient::new()?;
+    let data_origin = crate::data::data_origin();
+    let mut champion: Option<ChampionContext> = None;
+    let mut next_champion_check = Instant::now();
 
     let mut phase = String::new();
     let mut next_phase_check = Instant::now();
@@ -108,6 +115,8 @@ fn run(sender: Sender<OverlayUpdate>, resources: PathBuf) -> anyhow::Result<()> 
             last_layout = None;
             last_layout_signature.clear();
             pending_frame = None;
+            champion = None;
+            next_champion_check = Instant::now();
             next_probe = Instant::now();
             next_full_gate = Instant::now();
             std::thread::sleep(Duration::from_millis(250));
@@ -138,6 +147,59 @@ fn run(sender: Sender<OverlayUpdate>, resources: PathBuf) -> anyhow::Result<()> 
         if focus_lost_logged {
             logging::write("[focus] game foreground; resuming");
             focus_lost_logged = false;
+        }
+
+        if champion.is_none() && Instant::now() >= next_champion_check {
+            next_champion_check = Instant::now() + Duration::from_secs(2);
+            if let Some(live) = crate::live_client::fetch_live_champion()
+                && let Some(version) = table.data_version.clone()
+            {
+                let client = reqwest::blocking::Client::builder()
+                    .timeout(Duration::from_secs(10))
+                    .build();
+                if let Ok(client) = client {
+                    let _ = crate::data::ensure_champion_assets(
+                        &client,
+                        &data_origin,
+                        &version,
+                        &data_dir,
+                    );
+                    let roster = crate::data::load_champion_roster(&data_dir, &version).ok();
+                    let champion_id = live.champion_id.or_else(|| {
+                        let name = live.champion_name.as_deref()?;
+                        roster.as_ref()?.find(name)
+                    });
+                    if let Some(champion_id) = champion_id {
+                        match crate::data::ensure_champion_shard(
+                            &client,
+                            &data_origin,
+                            &version,
+                            champion_id,
+                            &data_dir,
+                        ) {
+                            Ok(Some(shard)) => {
+                                let name = live
+                                    .champion_name
+                                    .clone()
+                                    .unwrap_or_else(|| format!("champion {champion_id}"));
+                                logging::write(&format!(
+                                    "[champion] {name} (id {}) shard {} loaded ({} augments)",
+                                    shard.champion_id,
+                                    shard.data_version.as_deref().unwrap_or("?"),
+                                    shard.augments.len()
+                                ));
+                                champion = Some(ChampionContext { shard });
+                            }
+                            Ok(None) => logging::write(&format!(
+                                "[champion] id {champion_id} shard not found; using global data"
+                            )),
+                            Err(error) => {
+                                logging::write(&format!("[champion] shard load failed: {error:#}"))
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         if capture.is_none() {
@@ -172,7 +234,10 @@ fn run(sender: Sender<OverlayUpdate>, resources: PathBuf) -> anyhow::Result<()> 
             };
 
             match analyze(&frame, &table, &mut engine) {
-                Ok(result) if result.is_augment_phase => {
+                Ok(mut result) if result.is_augment_phase => {
+                    if let Some(context) = &champion {
+                        crate::recommend::apply_champion(&mut result, &context.shard, &table);
+                    }
                     let now = Instant::now();
                     last_complete = Some(now);
                     active_until = now + ACTIVE_HOLD;
@@ -328,6 +393,7 @@ fn to_slots(result: &AnalysisResult) -> Vec<SlotView> {
             pick_rate: augment.pick_rate,
             tier: augment.tier,
             rarity: augment.rarity,
+            recommend_score: augment.recommend_score.map(|score| score as f32),
         })
         .collect()
 }

@@ -21,6 +21,9 @@ pub struct MatchedAugment {
     pub win_rate: Option<f64>,
     pub pick_rate: Option<f64>,
     pub tier: Option<u32>,
+    pub recommend_score: Option<f64>,
+    pub rank: Option<u32>,
+    pub total: Option<u32>,
     pub detected_slot: usize,
     pub confidence: f64,
     pub matched_text: String,
@@ -176,6 +179,9 @@ pub fn analyze(
             win_rate: stats.and_then(|stats| stats.win_rate),
             pick_rate: stats.and_then(|stats| stats.pick_rate),
             tier: stats.and_then(|stats| stats.tier),
+            recommend_score: None,
+            rank: None,
+            total: None,
             detected_slot: slot,
             confidence: if chosen.distance == 0 { 0.95 } else { 0.80 },
             matched_text: raw_text.clone(),
@@ -189,7 +195,7 @@ pub fn analyze(
 
     let is_augment_phase =
         augments.len() == layout.slot_count && seen_slots.iter().copied().eq(0..layout.slot_count);
-    Ok(AnalysisResult {
+    let mut result = AnalysisResult {
         slot_count: layout.slot_count,
         card_count: augments.len(),
         is_augment_phase,
@@ -202,7 +208,9 @@ pub fn analyze(
         augments,
         slots,
         gate,
-    })
+    };
+    crate::recommend::apply_global(&mut result, table);
+    Ok(result)
 }
 
 fn ratio_spans(layout: crate::ocr::layout::AugmentCardLayout) -> Vec<(f32, f32)> {

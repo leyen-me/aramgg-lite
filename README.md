@@ -18,7 +18,9 @@ LCU gameflow(InProgress) -> 截屏 -> 卡框/标题门禁 -> PaddleOCR rec -> �
 - PaddleOCR `PP-OCRv5_mobile_rec` ONNX 模型，仅使用识别模型，不跑检测模型。
 - 识别结果按编辑距离匹配海克斯名称，兼容 1 个字的识别误差。
 - 顶部透明置顶浮窗按游戏卡位比例对齐到每张卡上方，显示名称、胜率、选取率、梯队、稀有度颜色。
-- 点击穿透，不抢游戏焦点；reroll/切换动画期间保留上一轮完整结果 5 秒。
+- 推荐逻辑对齐原版客户端：优先使用当前英雄的专属 shard（`rank/total`），否则按 tier → 选取率 → 加权分降级。
+- 每张卡显示 0～100 推荐分和 `必选 / 强 / 推荐 / 可选 / 冷门` 标签；最高分卡片金色高亮。
+- 点击穿透，不抢游戏焦点；选卡界面关闭立即隐藏，reroll/切换动画期间短暂保留上一轮结果。
 - 全局热键：`Ctrl+Alt+H` 显示/隐藏，`Ctrl+Alt+Q` 退出。
 
 ## 构建
@@ -108,7 +110,17 @@ GET <manifest> -> augments.json
 $env:ARAMGG_DISABLE_DATA_UPDATE = '1'
 ```
 
-当前只自动更新海克斯数据（`augments.json`，约 450KB）；英雄、装备和英雄专属 shard 还没有接入。
+同时会缓存 `champions.json` 和 `champion-shards/index.json`；对局中检测到当前英雄后，按需下载该英雄的 shard（约 300～400KB）并用于英雄维度推荐。
+
+```powershell
+# 查看某个英雄的 shard 排名（调试）
+.\aramgg-lite.exe champion-data 1
+
+# 查看当前 Live Client Data 识别到的英雄（游戏运行时）
+.\aramgg-lite.exe live-champion
+```
+
+装备和出装数据还没有接入推荐链路。
 
 ## 数据与模型
 
@@ -145,7 +157,8 @@ src/
 
 - 浮窗只能覆盖**无边框全屏**（游戏内容铺满整个显示器）；独占全屏下 Windows 不允许其他窗口覆盖，窗口化游戏会截到桌面背景，卡位比例也会失准。
 - 截屏取主显示器。卡位比例按 16:9 设计，超宽屏或非 16:9 需要重新校准 `src/ocr/layout.rs`。
-- 数据快照会随版本变旧；胜率用于横向比较仍然够用。
+- 启动时会后台检查数据更新；离线时使用最近缓存或内置快照。
+- 当前英雄依赖 Live Client Data（仅对局中可用）；拿不到英雄时回退到全局海克斯统计。
 - 只读 LCU，不注入游戏、不读取内存、不模拟操作。
 
 ## 致谢

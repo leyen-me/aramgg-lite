@@ -3,9 +3,11 @@ mod capture;
 mod data;
 mod image_raw;
 mod lcu;
+mod live_client;
 mod logging;
 mod ocr;
 mod overlay;
+mod recommend;
 mod worker;
 
 use anyhow::{Context, Result, bail};
@@ -90,6 +92,18 @@ fn main() -> Result<()> {
         }
         Some("data-info") => run_data_info(),
         Some("update-data") => run_update_data(),
+        Some("champion-data") => {
+            let id: u32 = args
+                .get(1)
+                .context("usage: aramgg-lite champion-data <champion-id>")?
+                .parse()
+                .context("champion id must be an integer")?;
+            run_champion_data(id)
+        }
+        Some("live-champion") => {
+            println!("{:?}", live_client::fetch_live_champion());
+            Ok(())
+        }
         Some("capture-window") => {
             let needle = args
                 .get(1)
@@ -239,6 +253,7 @@ fn run_preview() -> Result<()> {
                 pick_rate: Some(0.268),
                 tier: Some(3),
                 rarity: 1,
+                recommend_score: Some(0.62),
             },
             overlay::SlotView {
                 name: "超凡邪恶".into(),
@@ -246,6 +261,7 @@ fn run_preview() -> Result<()> {
                 pick_rate: Some(0.194),
                 tier: Some(2),
                 rarity: 2,
+                recommend_score: Some(0.55),
             },
             overlay::SlotView {
                 name: "神射法师".into(),
@@ -253,6 +269,7 @@ fn run_preview() -> Result<()> {
                 pick_rate: Some(0.133),
                 tier: Some(5),
                 rarity: 0,
+                recommend_score: Some(0.41),
             },
         ],
         layout: overlay::OverlayLayout::from_ratios(3, 0.174, 0.026),
@@ -377,6 +394,54 @@ fn run_update_data() -> Result<()> {
             table.len()
         ),
         None => println!("already up to date"),
+    }
+    Ok(())
+}
+
+fn run_champion_data(champion_id: u32) -> Result<()> {
+    let resources = resources_dir()?;
+    let data_dir = data::data_dir();
+    let table = data::load_best(&resources, &data_dir)?;
+    let version = table
+        .data_version
+        .clone()
+        .context("no local data version available")?;
+    let origin = data::data_origin();
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()?;
+    match data::ensure_champion_shard(&client, &origin, &version, champion_id, &data_dir)? {
+        Some(shard) => {
+            println!(
+                "champion {champion_id} shard {} augments={}",
+                shard.data_version.as_deref().unwrap_or("?"),
+                shard.augments.len()
+            );
+            let mut ranked: Vec<_> = shard
+                .augments
+                .iter()
+                .filter_map(|(augment_id, stats)| {
+                    stats.rank.map(|rank| {
+                        (
+                            *augment_id,
+                            rank,
+                            stats.total.unwrap_or(0),
+                            stats.win_rate,
+                            stats.pick_rate,
+                            stats.games,
+                        )
+                    })
+                })
+                .collect();
+            ranked.sort_by_key(|entry| entry.1);
+            for entry in ranked.iter().take(8) {
+                println!(
+                    "  augment {} rank {}/{} wr={:?} pick={:?} games={:?}",
+                    entry.0, entry.1, entry.2, entry.3, entry.4, entry.5
+                );
+            }
+        }
+        None => println!("no shard for champion {champion_id}"),
     }
     Ok(())
 }
