@@ -221,7 +221,7 @@ impl eframe::App for OverlayApp {
             let rect =
                 egui::Rect::from_min_size(egui::pos2(left, 4.0), egui::vec2(label_width, height));
             ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-                draw_slot(ui, slot, Some(index) == recommended_index, label_width);
+                draw_slot(ui, slot, Some(index) == recommended_index);
             });
         }
     }
@@ -281,121 +281,256 @@ fn slot_is_better(candidate: &SlotView, current: &SlotView) -> bool {
     }
 }
 
-fn draw_slot(ui: &mut egui::Ui, slot: &SlotView, best: bool, label_width: f32) {
-    // The frame stroke is drawn on the edge of the card; expand the child clip
-    // rect so egui does not cut the outer half of the right/left border.
-    ui.set_clip_rect(ui.clip_rect().expand(4.0));
+mod hextech {
+    use eframe::egui::Color32;
+
+    pub const GOLD: Color32 = Color32::from_rgb(200, 155, 60);
+    pub const GOLD_BRIGHT: Color32 = Color32::from_rgb(240, 230, 210);
+    pub const GOLD_GLOW: Color32 = Color32::from_rgb(255, 214, 120);
+    pub const NAVY: Color32 = Color32::from_rgba_premultiplied(1, 10, 19, 246);
+    pub const NAVY_BEST: Color32 = Color32::from_rgba_premultiplied(30, 24, 10, 248);
+    pub const TEAL_SHEEN: Color32 = Color32::from_rgba_premultiplied(6, 28, 36, 120);
+    pub const TEXT_NAME: Color32 = Color32::from_rgb(240, 230, 210);
+    pub const TEXT_LABEL: Color32 = Color32::from_rgb(130, 140, 140);
+    pub const TEXT_VALUE: Color32 = Color32::from_rgb(205, 250, 250);
+    pub const BAR_TRACK: Color32 = Color32::from_rgba_premultiplied(30, 35, 40, 200);
+}
+
+const SLOT_HEIGHT: f32 = 66.0;
+const SLOT_CHAMFER: f32 = 9.0;
+
+fn chamfered(rect: egui::Rect, chamfer: f32) -> Vec<egui::Pos2> {
+    let c = chamfer.min(rect.height() / 2.0).min(rect.width() / 2.0);
+    let (l, t, r, b) = (rect.left(), rect.top(), rect.right(), rect.bottom());
+    vec![
+        egui::pos2(l + c, t),
+        egui::pos2(r - c, t),
+        egui::pos2(r, t + c),
+        egui::pos2(r, b - c),
+        egui::pos2(r - c, b),
+        egui::pos2(l + c, b),
+        egui::pos2(l, b - c),
+        egui::pos2(l, t + c),
+    ]
+}
+
+fn diamond(center: egui::Pos2, radius: f32) -> Vec<egui::Pos2> {
+    vec![
+        center + egui::vec2(0.0, -radius),
+        center + egui::vec2(radius, 0.0),
+        center + egui::vec2(0.0, radius),
+        center + egui::vec2(-radius, 0.0),
+    ]
+}
+
+fn draw_slot(ui: &mut egui::Ui, slot: &SlotView, best: bool) {
+    // Strokes and the recommended glow sit on/outside the card edge; widen the
+    // clip so they are not cut off.
+    ui.set_clip_rect(ui.clip_rect().expand(6.0));
+    let outer = ui.max_rect();
+    let rect = egui::Rect::from_min_size(
+        outer.min,
+        egui::vec2(outer.width(), SLOT_HEIGHT.min(outer.height())),
+    );
+    let painter = ui.painter();
     let rarity = rarity_color(slot.rarity);
-    // The highest-win-rate option gets a filled gold card, not just a gold
-    // number, so it is readable at a glance.
-    let (fill, border, border_width, stripe, name_color, stat_color) = if best {
-        (
-            egui::Color32::from_rgba_unmultiplied(82, 62, 24, 250),
-            egui::Color32::from_rgb(244, 204, 108),
-            2.2,
-            egui::Color32::from_rgb(244, 204, 108),
-            egui::Color32::from_rgb(255, 249, 232),
-            egui::Color32::from_rgb(255, 220, 142),
-        )
+    let frame_color = if best {
+        hextech::GOLD_GLOW
     } else {
-        (
-            egui::Color32::from_rgba_unmultiplied(10, 15, 21, 248),
-            rarity,
-            1.2,
-            rarity,
-            egui::Color32::from_rgb(246, 239, 224),
-            egui::Color32::from_rgb(196, 206, 216),
-        )
+        hextech::GOLD
     };
 
-    egui::Frame::NONE
-        .fill(fill)
-        .stroke(egui::Stroke::new(border_width, border))
-        .corner_radius(10)
-        .inner_margin(egui::Margin::symmetric(12, 8))
-        .show(ui, |ui| {
-            ui.set_width((label_width - 24.0).max(120.0));
-            ui.horizontal(|ui| {
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(4.0, 46.0), egui::Sense::hover());
-                ui.painter().rect_filled(rect, 2.0, stripe);
-                ui.add_space(8.0);
-                ui.vertical(|ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new(&slot.name)
-                                .size(19.0)
-                                .strong()
-                                .color(name_color),
-                        );
-                        if let Some(score) = slot.recommend_score {
-                            let (label, badge_fill, badge_text) = recommend_style(score);
-                            ui.add_space(6.0);
-                            egui::Frame::NONE
-                                .fill(badge_fill)
-                                .corner_radius(4)
-                                .inner_margin(egui::Margin::symmetric(5, 1))
-                                .show(ui, |ui| {
-                                    ui.label(
-                                        egui::RichText::new(format!(
-                                            "{label} {:.0}",
-                                            (score * 100.0).round()
-                                        ))
-                                        .size(10.0)
-                                        .strong()
-                                        .color(badge_text),
-                                    );
-                                });
-                        } else if best {
-                            ui.add_space(6.0);
-                            egui::Frame::NONE
-                                .fill(egui::Color32::from_rgb(244, 204, 108))
-                                .corner_radius(4)
-                                .inner_margin(egui::Margin::symmetric(5, 1))
-                                .show(ui, |ui| {
-                                    ui.label(
-                                        egui::RichText::new("推荐")
-                                            .size(10.0)
-                                            .strong()
-                                            .color(egui::Color32::from_rgb(40, 30, 10)),
-                                    );
-                                });
-                        }
-                    });
-                    let win = slot
-                        .win_rate
-                        .map(|rate| format!("胜率 {:.1}%", rate * 100.0))
-                        .unwrap_or_else(|| "胜率 —".to_string());
-                    let pick = slot
-                        .pick_rate
-                        .map(|rate| format!("选取 {:.1}%", rate * 100.0))
-                        .unwrap_or_else(|| "选取 —".to_string());
-                    let tier = slot
-                        .tier
-                        .map(|tier| format!("  T{tier}"))
-                        .unwrap_or_default();
-                    ui.label(
-                        egui::RichText::new(format!("{win}   {pick}{tier}"))
-                            .size(12.5)
-                            .color(stat_color),
-                    );
-                    if let Some(score) = slot.recommend_score {
-                        let width = ui.available_width().max(1.0);
-                        let (rect, _) =
-                            ui.allocate_exact_size(egui::vec2(width, 3.0), egui::Sense::hover());
-                        ui.painter().rect_filled(
-                            rect,
-                            1.5,
-                            egui::Color32::from_rgba_unmultiplied(255, 255, 255, 28),
-                        );
-                        let filled = egui::Rect::from_min_size(
-                            rect.min,
-                            egui::vec2(width * score.clamp(0.0, 1.0), rect.height()),
-                        );
-                        ui.painter().rect_filled(filled, 1.5, score_color(score));
-                    }
-                });
-            });
-        });
+    if best {
+        for (spread, alpha) in [(4.5, 28u8), (3.0, 50), (1.5, 90)] {
+            let glow = egui::Color32::from_rgba_unmultiplied(255, 200, 90, alpha);
+            painter.add(egui::Shape::closed_line(
+                chamfered(rect.expand(spread), SLOT_CHAMFER + spread * 0.4),
+                egui::Stroke::new(1.5, glow),
+            ));
+        }
+    }
+
+    let fill = if best {
+        hextech::NAVY_BEST
+    } else {
+        hextech::NAVY
+    };
+    painter.add(egui::Shape::convex_polygon(
+        chamfered(rect, SLOT_CHAMFER),
+        fill,
+        egui::Stroke::new(if best { 2.0 } else { 1.4 }, frame_color),
+    ));
+    let sheen = egui::Rect::from_min_max(
+        rect.min + egui::vec2(2.0, 2.0),
+        egui::pos2(rect.right() - 2.0, rect.center().y),
+    );
+    painter.add(egui::Shape::convex_polygon(
+        chamfered(sheen, SLOT_CHAMFER - 2.0),
+        hextech::TEAL_SHEEN,
+        egui::Stroke::NONE,
+    ));
+    painter.add(egui::Shape::closed_line(
+        chamfered(rect.shrink(3.5), SLOT_CHAMFER - 3.0),
+        egui::Stroke::new(
+            0.8,
+            egui::Color32::from_rgba_unmultiplied(200, 155, 60, if best { 110 } else { 55 }),
+        ),
+    ));
+
+    let ornament = egui::pos2(rect.center().x, rect.top());
+    painter.add(egui::Shape::convex_polygon(
+        diamond(ornament, 4.5),
+        hextech::NAVY,
+        egui::Stroke::new(1.2, frame_color),
+    ));
+    painter.add(egui::Shape::convex_polygon(
+        diamond(ornament, 1.8),
+        frame_color,
+        egui::Stroke::NONE,
+    ));
+
+    let content_left = rect.left() + 30.0;
+    let content_right = rect.right() - 14.0;
+    let name_center_y = rect.top() + 21.0;
+
+    let gem = egui::pos2(rect.left() + 16.0, name_center_y);
+    painter.add(egui::Shape::convex_polygon(
+        diamond(gem, 7.0),
+        egui::Color32::from_rgba_unmultiplied(rarity.r(), rarity.g(), rarity.b(), 60),
+        egui::Stroke::new(1.2, rarity),
+    ));
+    painter.add(egui::Shape::convex_polygon(
+        diamond(gem, 3.0),
+        rarity,
+        egui::Stroke::NONE,
+    ));
+
+    let tier_width = if let Some(tier) = slot.tier {
+        let color = tier_color(tier);
+        let badge = egui::Rect::from_center_size(
+            egui::pos2(content_right - 13.0, name_center_y),
+            egui::vec2(26.0, 18.0),
+        );
+        painter.add(egui::Shape::convex_polygon(
+            chamfered(badge, 5.0),
+            egui::Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 40),
+            egui::Stroke::new(1.0, color),
+        ));
+        painter.text(
+            badge.center(),
+            egui::Align2::CENTER_CENTER,
+            format!("T{tier}"),
+            egui::FontId::proportional(11.5),
+            color,
+        );
+        badge.width() + 8.0
+    } else {
+        0.0
+    };
+
+    let name_rect = painter.text(
+        egui::pos2(content_left, name_center_y),
+        egui::Align2::LEFT_CENTER,
+        &slot.name,
+        egui::FontId::proportional(18.0),
+        if best {
+            hextech::GOLD_BRIGHT
+        } else {
+            hextech::TEXT_NAME
+        },
+    );
+
+    let badge = match slot.recommend_score {
+        Some(score) => {
+            let (label, fill, text) = recommend_style(score);
+            Some((
+                format!("{label} {:.0}", (score * 100.0).round()),
+                fill,
+                text,
+            ))
+        }
+        None if best => Some((
+            "推荐".to_string(),
+            hextech::GOLD_GLOW,
+            egui::Color32::from_rgb(40, 30, 10),
+        )),
+        None => None,
+    };
+    if let Some((text, fill, text_color)) = badge {
+        let galley = painter.layout_no_wrap(text, egui::FontId::proportional(10.5), text_color);
+        let size = galley.size() + egui::vec2(12.0, 4.0);
+        let left = name_rect.right() + 8.0;
+        if left + size.x <= content_right - tier_width {
+            let badge_rect =
+                egui::Rect::from_min_size(egui::pos2(left, name_center_y - size.y / 2.0), size);
+            painter.add(egui::Shape::convex_polygon(
+                chamfered(badge_rect, 4.0),
+                fill,
+                egui::Stroke::NONE,
+            ));
+            painter.galley(
+                badge_rect.center() - galley.size() / 2.0,
+                galley,
+                text_color,
+            );
+        }
+    }
+
+    let stats_y = rect.top() + 44.0;
+    let mut cursor = content_left;
+    let value_color = if best {
+        hextech::GOLD_GLOW
+    } else {
+        hextech::TEXT_VALUE
+    };
+    for (label, value) in [("胜率", slot.win_rate), ("选取", slot.pick_rate)] {
+        let label_rect = painter.text(
+            egui::pos2(cursor, stats_y),
+            egui::Align2::LEFT_CENTER,
+            label,
+            egui::FontId::proportional(12.0),
+            hextech::TEXT_LABEL,
+        );
+        let value_text = value
+            .map(|rate| format!("{:.1}%", rate * 100.0))
+            .unwrap_or_else(|| "—".to_string());
+        let value_rect = painter.text(
+            egui::pos2(label_rect.right() + 5.0, stats_y),
+            egui::Align2::LEFT_CENTER,
+            value_text,
+            egui::FontId::proportional(13.5),
+            value_color,
+        );
+        cursor = value_rect.right() + 16.0;
+    }
+
+    if let Some(score) = slot.recommend_score {
+        let track = egui::Rect::from_min_max(
+            egui::pos2(content_left, rect.bottom() - 10.0),
+            egui::pos2(content_right, rect.bottom() - 8.0),
+        );
+        painter.rect_filled(track, 1.0, hextech::BAR_TRACK);
+        let filled = egui::Rect::from_min_size(
+            track.min,
+            egui::vec2(track.width() * score.clamp(0.0, 1.0), track.height()),
+        );
+        painter.rect_filled(filled, 1.0, score_color(score));
+        painter.add(egui::Shape::convex_polygon(
+            diamond(egui::pos2(filled.right(), track.center().y), 3.0),
+            score_color(score),
+            egui::Stroke::NONE,
+        ));
+    }
+}
+
+fn tier_color(tier: u32) -> egui::Color32 {
+    match tier {
+        0 | 1 => egui::Color32::from_rgb(255, 140, 90),
+        2 => egui::Color32::from_rgb(244, 200, 100),
+        3 => egui::Color32::from_rgb(120, 210, 170),
+        4 => egui::Color32::from_rgb(110, 170, 230),
+        _ => egui::Color32::from_rgb(140, 150, 160),
+    }
 }
 
 fn recommend_style(score: f32) -> (&'static str, egui::Color32, egui::Color32) {
