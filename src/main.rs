@@ -230,7 +230,7 @@ fn run_preview() -> Result<()> {
                 rarity: 0,
             },
         ],
-        layout: overlay::OverlayLayout::from_ratios(3, 0.168, 0.0175),
+        layout: overlay::OverlayLayout::from_ratios(3, 0.174, 0.026),
     })?;
 
     let (monitor_x, monitor_y, monitor_width, _monitor_height) =

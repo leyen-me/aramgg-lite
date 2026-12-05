@@ -38,8 +38,8 @@ impl OverlayLayout {
             .collect();
         Self {
             centers,
-            // Keep the label a little narrower than the card so the gaps read clearly.
-            card_width: (card_width_ratio * 0.9) as f32,
+            // Match the card width exactly so the label edges line up with the card.
+            card_width: card_width_ratio as f32,
         }
     }
 
@@ -183,7 +183,16 @@ impl eframe::App for OverlayApp {
 
             // Clip the full-width window to the label rectangles. Without this,
             // Windows can draw a faint box/shadow across the whole transparent strip.
-            let region_key = format!("{:?}/{:.5}", self.layout.centers, self.layout.card_width);
+            // Include the viewport size in the key so a first-frame size change
+            // re-applies the region instead of leaving the right edge clipped.
+            let viewport = ctx.viewport_rect();
+            let region_key = format!(
+                "{:.2}x{:.2}:{:?}/{:.5}",
+                viewport.width(),
+                viewport.height(),
+                self.layout.centers,
+                self.layout.card_width
+            );
             if region_key != self.last_region_key {
                 apply_window_region(ctx, &self.layout);
                 self.last_region_key = region_key;
@@ -209,7 +218,7 @@ impl eframe::App for OverlayApp {
         if width <= 0.0 || self.layout.centers.is_empty() {
             return;
         }
-        let label_width = (self.layout.card_width * width).clamp(180.0, 540.0);
+        let label_width = label_width_for(&self.layout, width);
         let height = (ui.available_height() - 8.0).max(60.0);
 
         for (index, slot) in self.slots.iter().enumerate() {
@@ -275,6 +284,10 @@ fn draw_slot(ui: &mut egui::Ui, slot: &SlotView, best: bool, label_width: f32) {
                 });
             });
         });
+}
+
+fn label_width_for(layout: &OverlayLayout, viewport_width: f32) -> f32 {
+    (layout.card_width * viewport_width).clamp(160.0, 640.0)
 }
 
 fn rarity_color(rarity: u32) -> egui::Color32 {
@@ -372,7 +385,7 @@ fn apply_window_region(ctx: &egui::Context, layout: &OverlayLayout) {
         return;
     }
     let scale = ctx.pixels_per_point();
-    let label_width = (layout.card_width * width).clamp(180.0, 540.0);
+    let label_width = label_width_for(layout, width);
     let height = screen.height().max(1.0);
 
     let title: Vec<u16> = "ARAMGG Lite\0".encode_utf16().collect();
@@ -386,12 +399,14 @@ fn apply_window_region(ctx: &egui::Context, layout: &OverlayLayout) {
             return;
         }
         for center in &layout.centers {
-            let left =
-                (center * width - label_width / 2.0).clamp(0.0, (width - label_width).max(0.0));
+            // Two extra pixels keep the 1.2px frame stroke and rounded corners
+            // from being clipped by the window region.
+            let left = (center * width - label_width / 2.0 - 2.0).max(0.0);
+            let right = (center * width + label_width / 2.0 + 2.0).min(width);
             let rect = CreateRectRgn(
                 (left * scale).round() as i32,
                 0,
-                ((left + label_width) * scale).round() as i32,
+                (right * scale).round() as i32,
                 (height * scale).round() as i32,
             );
             if !rect.is_null() {
