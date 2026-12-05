@@ -23,11 +23,12 @@ pub fn augment_probe(region: &RawImage) -> bool {
         return false;
     }
     let min_run = (region.width as f32 * 0.05).max(24.0) as usize;
-    let mut max_runs = 0usize;
     let mut bright_pixels = 0usize;
+    let mut found_card_row = false;
 
     for y in 0..region.height {
         let mut runs = 0usize;
+        let mut lengths: Vec<usize> = Vec::new();
         let mut start: Option<usize> = None;
         for x in 0..region.width {
             let [r, g, b] = region.pixel(x, y);
@@ -37,20 +38,36 @@ pub fn augment_probe(region: &RawImage) -> bool {
                 if start.is_none() {
                     start = Some(x);
                 }
-            } else if let Some(begin) = start.take()
-                && x - begin >= min_run
-            {
-                runs += 1;
+            } else if let Some(begin) = start.take() {
+                let length = x - begin;
+                if length >= min_run {
+                    runs += 1;
+                    lengths.push(length);
+                }
             }
         }
-        if let Some(begin) = start
-            && region.width - begin >= min_run
-        {
-            runs += 1;
+        if let Some(begin) = start {
+            let length = region.width - begin;
+            if length >= min_run {
+                runs += 1;
+                lengths.push(length);
+            }
         }
-        max_runs = max_runs.max(runs);
+
+        // Card top borders sit in the upper part of the probe band. Evaluate
+        // every row so a bright HUD line above the cards cannot mask them.
+        if runs >= 3 && y as f32 / region.height as f32 <= 0.65 {
+            lengths.sort_unstable_by(|a, b| b.cmp(a));
+            if lengths[0] as f32 / lengths[2].max(1) as f32 <= 1.45 {
+                found_card_row = true;
+            }
+        }
+    }
+
+    if !found_card_row {
+        return false;
     }
 
     let bright_ratio = bright_pixels as f32 / (region.width * region.height) as f32;
-    max_runs >= 2 && bright_ratio < 0.30
+    bright_ratio < 0.21
 }

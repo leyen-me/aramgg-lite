@@ -345,7 +345,7 @@ fn run(sender: Sender<OverlayUpdate>, resources: PathBuf) -> anyhow::Result<()> 
 
             let (width, height) = capture.size()?;
             let (px, py, pw, ph) = crate::ocr::probe::probe_rect(width, height);
-            let probe_hit = match capture.grab_region(px, py, pw, ph) {
+            let probe_hit = match capture.grab_probe_region(px, py, pw, ph) {
                 Ok(region) => crate::ocr::probe::augment_probe(&region),
                 Err(error) => {
                     if !probe_error_logged {

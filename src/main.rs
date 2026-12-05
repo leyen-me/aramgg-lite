@@ -68,6 +68,16 @@ fn main() -> Result<()> {
             Ok(())
         }
         Some("probe-bench") => run_probe_bench(),
+        Some("gdi-capture") => {
+            let out = args
+                .get(1)
+                .context("usage: aramgg-lite gdi-capture <out.png>")?;
+            let (x, y, width, height) = capture::primary_monitor_bounds()?;
+            let image = capture::gdi_capture(x, y, width, height)?;
+            image_raw::debug_write(&image, out)?;
+            println!("captured {}x{} -> {}", image.width, image.height, out);
+            Ok(())
+        }
         Some("probe-image") => {
             let path = args
                 .get(1)
