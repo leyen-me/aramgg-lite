@@ -60,6 +60,20 @@ fn main() -> Result<()> {
         }
         Some("preview") => run_preview(),
         Some("lcu") => run_lcu(),
+        Some("windows") => run_windows(),
+        Some("layouts") => {
+            let path = args.get(1).context("usage: aramgg-lite layouts <image>")?;
+            run_layouts(PathBuf::from(path))
+        }
+        Some("capture-window") => {
+            let needle = args
+                .get(1)
+                .context("usage: aramgg-lite capture-window <title-substring> <out.png>")?;
+            let out = args
+                .get(2)
+                .context("usage: aramgg-lite capture-window <title-substring> <out.png>")?;
+            run_capture_window(needle, PathBuf::from(out))
+        }
         Some("run") | None => run_app(),
         Some(other) => {
             eprintln!("unknown command: {other}");
@@ -226,6 +240,51 @@ fn run_preview() -> Result<()> {
     let position = [monitor_x as f32 / scale, monitor_y as f32 / scale + 56.0];
     overlay::run(receiver, position, size)
         .map_err(|error| anyhow::anyhow!("overlay failed: {error}"))
+}
+
+fn run_layouts(path: PathBuf) -> Result<()> {
+    let image = image_raw::RawImage::from_path(&path)?;
+    for layout in ocr::layout::ALL_LAYOUTS {
+        let frames = ocr::frame_gate::has_visible_card_frames(&image, layout);
+        let activity = ocr::activity::title_activity(&image, layout);
+        let bright_sum: f64 = activity
+            .samples
+            .iter()
+            .map(|sample| sample.bright_ratio)
+            .sum();
+        println!(
+            "slots={} width={:.3} gap={:.3} modern={} frames={} strong={} weak={} bright_sum={:.4}",
+            layout.slot_count,
+            layout.card_width_ratio,
+            layout.gap_ratio,
+            layout.modern,
+            frames,
+            activity.strong_regions,
+            activity.weak_regions,
+            bright_sum
+        );
+    }
+    Ok(())
+}
+
+fn run_windows() -> Result<()> {
+    let windows = capture::list_windows()?;
+    for (title, app, minimized, width, height) in windows {
+        println!("{width:>5}x{height:<5} minimized={minimized:<5} app={app:<24} title={title}");
+    }
+    Ok(())
+}
+
+fn run_capture_window(needle: &str, out: PathBuf) -> Result<()> {
+    let image = capture::capture_window(needle)?;
+    image_raw::debug_write(&image, &out)?;
+    println!(
+        "captured {}x{} -> {}",
+        image.width,
+        image.height,
+        out.display()
+    );
+    Ok(())
 }
 
 fn system_scale() -> f32 {

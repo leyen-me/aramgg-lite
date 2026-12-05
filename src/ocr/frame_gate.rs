@@ -1,11 +1,33 @@
 use crate::image_raw::RawImage;
+use crate::ocr::activity::title_activity;
 use crate::ocr::layout::{ALL_LAYOUTS, AugmentCardLayout, geometry};
 
+/// Pick the layout whose card frames exist *and* whose title strips contain the
+/// most readable title activity. The legacy 3-card geometry can also match
+/// modern cards, but its taller title crop includes the type label and hurts OCR.
 pub fn detect_layout(image: &RawImage) -> Option<AugmentCardLayout> {
-    ALL_LAYOUTS
-        .iter()
-        .copied()
-        .find(|layout| has_visible_card_frames(image, *layout))
+    let mut best: Option<(AugmentCardLayout, f64)> = None;
+    for layout in ALL_LAYOUTS {
+        if !has_visible_card_frames(image, layout) {
+            continue;
+        }
+        let activity = title_activity(image, layout);
+        let bright_sum: f64 = activity
+            .samples
+            .iter()
+            .map(|sample| sample.bright_ratio)
+            .sum();
+        let score = activity.strong_regions as f64 * 10.0
+            + activity.weak_regions as f64 * 3.0
+            + bright_sum * 100.0;
+        if best
+            .map(|(_, best_score)| score > best_score)
+            .unwrap_or(true)
+        {
+            best = Some((layout, score));
+        }
+    }
+    best.map(|(layout, _)| layout)
 }
 
 /// Port of hasVisibleAugmentCardFrames: three intact bright card frames.

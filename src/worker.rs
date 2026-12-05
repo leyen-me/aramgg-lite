@@ -41,6 +41,7 @@ fn run(sender: Sender<OverlayUpdate>, resources: PathBuf) -> anyhow::Result<()> 
     let mut streak = 0usize;
     let mut shown = false;
     let mut announced_localhost_fallback = false;
+    let mut last_ocr_log = String::new();
 
     loop {
         let now = Instant::now();
@@ -76,6 +77,7 @@ fn run(sender: Sender<OverlayUpdate>, resources: PathBuf) -> anyhow::Result<()> 
             active_until = Instant::now();
             last_complete = None;
             streak = 0;
+            last_ocr_log.clear();
             std::thread::sleep(Duration::from_millis(250));
             continue;
         }
@@ -107,6 +109,16 @@ fn run(sender: Sender<OverlayUpdate>, resources: PathBuf) -> anyhow::Result<()> 
                     last_complete = Some(now);
                     active_until = now + ACTIVE_HOLD;
                     streak = 0;
+                    let signature = result
+                        .augments
+                        .iter()
+                        .map(|augment| augment.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" / ");
+                    if signature != last_ocr_log {
+                        logging::write(&format!("[augment] complete: {signature}"));
+                        last_ocr_log = signature;
+                    }
                     let layout = OverlayLayout::from_ratios(
                         result.slot_count,
                         result.card_width_ratio,
@@ -118,7 +130,22 @@ fn run(sender: Sender<OverlayUpdate>, resources: PathBuf) -> anyhow::Result<()> 
                     });
                     shown = true;
                 }
-                Ok(_result) => {
+                Ok(result) => {
+                    if result.card_count > 0 {
+                        let signature = result
+                            .slots
+                            .iter()
+                            .map(|slot| format!("{}:{}", slot.slot + 1, slot.text))
+                            .collect::<Vec<_>>()
+                            .join(" | ");
+                        if signature != last_ocr_log {
+                            logging::write(&format!(
+                                "[augment] partial {}/{}: {signature}",
+                                result.card_count, result.slot_count
+                            ));
+                            last_ocr_log = signature;
+                        }
+                    }
                     if let Some(completed) = last_complete {
                         if shown && completed.elapsed() > OVERLAY_GRACE {
                             let _ = sender.send(OverlayUpdate::Hide);

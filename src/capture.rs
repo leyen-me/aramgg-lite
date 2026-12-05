@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, anyhow};
-use xcap::Monitor;
+use xcap::{Monitor, Window};
 
 use crate::image_raw::RawImage;
 
@@ -34,6 +34,45 @@ impl Capture {
         }
         Ok(RawImage::from_rgb(width as usize, height as usize, data))
     }
+}
+
+pub fn list_windows() -> Result<Vec<(String, String, bool, u32, u32)>> {
+    let windows = Window::all().context("failed to enumerate windows")?;
+    Ok(windows
+        .iter()
+        .map(|window| {
+            (
+                window.title().unwrap_or_default(),
+                window.app_name().unwrap_or_default(),
+                window.is_minimized().unwrap_or(false),
+                window.width().unwrap_or(0),
+                window.height().unwrap_or(0),
+            )
+        })
+        .collect())
+}
+
+pub fn capture_window(title_substring: &str) -> Result<RawImage> {
+    let windows = Window::all().context("failed to enumerate windows")?;
+    let needle = title_substring.to_lowercase();
+    let window = windows
+        .iter()
+        .find(|window| {
+            let title = window.title().unwrap_or_default().to_lowercase();
+            let app = window.app_name().unwrap_or_default().to_lowercase();
+            title.contains(&needle) || app.contains(&needle)
+        })
+        .ok_or_else(|| anyhow!("window matching `{title_substring}` not found"))?;
+    let image = window.capture_image().context("window capture failed")?;
+    let (width, height) = image.dimensions();
+    let mut data = Vec::with_capacity((width * height * 3) as usize);
+    for pixel in image.pixels() {
+        let [r, g, b, _] = pixel.0;
+        data.push(r);
+        data.push(g);
+        data.push(b);
+    }
+    Ok(RawImage::from_rgb(width as usize, height as usize, data))
 }
 
 pub fn primary_monitor_bounds() -> Result<(i32, i32, u32, u32)> {
