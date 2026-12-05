@@ -233,24 +233,46 @@ impl eframe::App for OverlayApp {
 }
 
 fn draw_slot(ui: &mut egui::Ui, slot: &SlotView, best: bool, label_width: f32) {
-    let accent = rarity_color(slot.rarity);
+    let rarity = rarity_color(slot.rarity);
+    // The highest-win-rate option gets a filled gold card, not just a gold
+    // number, so it is readable at a glance.
+    let (fill, border, border_width, stripe, name_color, stat_color) = if best {
+        (
+            egui::Color32::from_rgba_unmultiplied(82, 62, 24, 250),
+            egui::Color32::from_rgb(244, 204, 108),
+            2.2,
+            egui::Color32::from_rgb(244, 204, 108),
+            egui::Color32::from_rgb(255, 249, 232),
+            egui::Color32::from_rgb(255, 220, 142),
+        )
+    } else {
+        (
+            egui::Color32::from_rgba_unmultiplied(10, 15, 21, 248),
+            rarity,
+            1.2,
+            rarity,
+            egui::Color32::from_rgb(246, 239, 224),
+            egui::Color32::from_rgb(196, 206, 216),
+        )
+    };
+
     egui::Frame::NONE
-        .fill(egui::Color32::from_rgba_unmultiplied(12, 18, 24, 246))
-        .stroke(egui::Stroke::new(1.2, accent))
+        .fill(fill)
+        .stroke(egui::Stroke::new(border_width, border))
         .corner_radius(10)
         .inner_margin(egui::Margin::symmetric(12, 8))
         .show(ui, |ui| {
             ui.set_width((label_width - 24.0).max(120.0));
             ui.horizontal(|ui| {
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(4.0, 46.0), egui::Sense::hover());
-                ui.painter().rect_filled(rect, 2.0, accent);
+                ui.painter().rect_filled(rect, 2.0, stripe);
                 ui.add_space(8.0);
                 ui.vertical(|ui| {
                     ui.label(
                         egui::RichText::new(&slot.name)
                             .size(19.0)
                             .strong()
-                            .color(egui::Color32::from_rgb(244, 236, 220)),
+                            .color(name_color),
                     );
                     let win = slot
                         .win_rate
@@ -273,11 +295,7 @@ fn draw_slot(ui: &mut egui::Ui, slot: &SlotView, best: bool, label_width: f32) {
                     ui.label(
                         egui::RichText::new(format!("{win}   {pick}{tier}"))
                             .size(12.5)
-                            .color(if best {
-                                egui::Color32::from_rgb(222, 191, 126)
-                            } else {
-                                egui::Color32::from_rgb(178, 190, 200)
-                            }),
+                            .color(stat_color),
                     );
                 });
             });
