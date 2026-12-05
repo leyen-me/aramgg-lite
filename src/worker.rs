@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use crate::analyze::{AnalysisResult, analyze, gate};
 use crate::capture::Capture;
 use crate::data::AugmentTable;
+use crate::image_raw::RawImage;
 use crate::lcu::LcuClient;
 use crate::logging;
 use crate::ocr::engine::RecEngine;
@@ -31,7 +32,11 @@ fn run(sender: Sender<OverlayUpdate>, resources: PathBuf) -> anyhow::Result<()> 
         resources.join("ocr").join("rec.onnx"),
         resources.join("ocr").join("rec.yml"),
     )?;
-    let mut capture: Option<Capture> = None;
+    let _ = engine.warmup();
+    let mut capture = Capture::primary().ok();
+    if let Some(capture) = &capture {
+        let _ = capture.grab();
+    }
     let mut lcu = LcuClient::new()?;
 
     let mut phase = String::new();
@@ -45,6 +50,7 @@ fn run(sender: Sender<OverlayUpdate>, resources: PathBuf) -> anyhow::Result<()> 
     let mut last_layout: Option<OverlayLayout> = None;
     let mut last_layout_signature = String::new();
     let mut focus_lost_logged = false;
+    let mut pending_frame: Option<RawImage> = None;
 
     loop {
         let now = Instant::now();
@@ -53,10 +59,6 @@ fn run(sender: Sender<OverlayUpdate>, resources: PathBuf) -> anyhow::Result<()> 
                 Ok(current) => {
                     if current != phase {
                         logging::write(&format!("[lcu] phase -> {current}"));
-                        // Re-evaluate the capture source when a new game starts.
-                        if current == "InProgress" {
-                            capture = None;
-                        }
                     }
                     phase = current;
                     announced_localhost_fallback = false;
@@ -83,6 +85,7 @@ fn run(sender: Sender<OverlayUpdate>, resources: PathBuf) -> anyhow::Result<()> 
             last_ocr_log.clear();
             last_layout = None;
             last_layout_signature.clear();
+            pending_frame = None;
             std::thread::sleep(Duration::from_millis(250));
             continue;
         }
@@ -103,6 +106,7 @@ fn run(sender: Sender<OverlayUpdate>, resources: PathBuf) -> anyhow::Result<()> 
             last_ocr_log.clear();
             last_layout = None;
             last_layout_signature.clear();
+            pending_frame = None;
             std::thread::sleep(Duration::from_millis(250));
             continue;
         }
@@ -121,12 +125,16 @@ fn run(sender: Sender<OverlayUpdate>, resources: PathBuf) -> anyhow::Result<()> 
         };
 
         let started = Instant::now();
-        let frame = match capture.grab() {
-            Ok(frame) => frame,
-            Err(error) => {
-                logging::write(&format!("[capture] {error:#}"));
-                std::thread::sleep(Duration::from_millis(1000));
-                continue;
+        let frame = if let Some(frame) = pending_frame.take() {
+            frame
+        } else {
+            match capture.grab() {
+                Ok(frame) => frame,
+                Err(error) => {
+                    logging::write(&format!("[capture] {error:#}"));
+                    std::thread::sleep(Duration::from_millis(1000));
+                    continue;
+                }
             }
         };
 
@@ -238,7 +246,11 @@ fn run(sender: Sender<OverlayUpdate>, resources: PathBuf) -> anyhow::Result<()> 
             } else {
                 streak = 0;
             }
-            if !just_activated {
+            if just_activated {
+                // Reuse the full frame we just captured instead of waiting for
+                // the next interval and grabbing another one.
+                pending_frame = Some(frame);
+            } else {
                 sleep_remaining(started, GATE_INTERVAL);
             }
         }

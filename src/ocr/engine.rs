@@ -45,6 +45,14 @@ impl RecEngine {
         })
     }
 
+    /// Run one dummy inference so the first real augment screen is not delayed
+    /// by ONNX Runtime's first-run initialization.
+    pub fn warmup(&mut self) -> Result<()> {
+        let row = RawImage::from_rgb(320, 48, vec![128; 320 * 48 * 3]);
+        self.recognize(&row)?;
+        Ok(())
+    }
+
     pub fn recognize(&mut self, row: &RawImage) -> Result<Recognition> {
         let input = preprocess::to_rec_tensor(row);
         let shape = vec![1usize, 3, input.height, input.width];
