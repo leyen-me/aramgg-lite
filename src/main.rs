@@ -8,10 +8,13 @@ mod logging;
 mod ocr;
 mod overlay;
 mod recommend;
+mod settings;
 mod worker;
 
 use anyhow::{Context, Result, bail};
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 fn main() -> Result<()> {
@@ -66,6 +69,8 @@ fn main() -> Result<()> {
         }
         Some("preview") => run_preview(),
         Some("lcu") => run_lcu(),
+        Some("accept") => run_accept(),
+        Some("auto-accept") => run_auto_accept(args.get(1).map(String::as_str)),
         Some("windows") => run_windows(),
         Some("focus") => {
             println!("{}", capture::foreground_window_title());
@@ -140,6 +145,8 @@ fn print_help() {
     println!("aramgg-lite");
     println!("  run               start the LCU + OCR + overlay loop (default)");
     println!("  lcu               discover LCU credentials and print the current phase");
+    println!("  accept            accept the current ready check once (testing)");
+    println!("  auto-accept <on|off>  persist the auto-accept setting");
     println!("  analyze <image>   run the full augment recognition pipeline");
     println!("  gate <image>      run the cheap pixel gate only");
     println!("  bench <dir>       run the fixture manifest under <dir>");
@@ -235,8 +242,10 @@ fn run_dump(path: PathBuf, out: PathBuf) -> Result<()> {
 
 fn run_app() -> Result<()> {
     let resources = resources_dir()?;
+    let app_settings = settings::load();
+    let auto_accept = Arc::new(AtomicBool::new(app_settings.auto_accept));
     let (sender, receiver) = std::sync::mpsc::channel();
-    worker::spawn(sender, resources);
+    worker::spawn(sender, resources, Arc::clone(&auto_accept));
 
     let (monitor_x, monitor_y, monitor_width, _monitor_height) =
         capture::primary_monitor_bounds().unwrap_or((0, 0, 1920, 1080));
@@ -245,7 +254,16 @@ fn run_app() -> Result<()> {
     let position = [monitor_x as f32 / scale, monitor_y as f32 / scale + 56.0];
 
     logging::write("ARAMGG Lite running. Ctrl+Alt+H toggles the overlay, Ctrl+Alt+Q quits.");
-    overlay::run(receiver, position, size)
+    logging::write(&format!(
+        "auto-accept: {} (Ctrl+Alt+A toggles, settings: {})",
+        if app_settings.auto_accept {
+            "on"
+        } else {
+            "off"
+        },
+        settings::path().display()
+    ));
+    overlay::run(receiver, position, size, auto_accept)
         .map_err(|error| anyhow::anyhow!("overlay failed: {error}"))
 }
 
@@ -254,6 +272,28 @@ fn run_lcu() -> Result<()> {
     println!("discovered LCU on port {}", auth.port);
     let phase = lcu::probe_phase(&auth)?;
     println!("gameflow phase: {phase}");
+    Ok(())
+}
+
+fn run_accept() -> Result<()> {
+    let mut client = lcu::LcuClient::new()?;
+    client.accept_ready_check()?;
+    println!("ready check accepted");
+    Ok(())
+}
+
+fn run_auto_accept(mode: Option<&str>) -> Result<()> {
+    let enabled = match mode {
+        Some("on" | "1" | "true") => true,
+        Some("off" | "0" | "false") => false,
+        _ => bail!("usage: aramgg-lite auto-accept <on|off>"),
+    };
+    settings::set_auto_accept(enabled)?;
+    println!(
+        "auto-accept {} (saved to {})",
+        if enabled { "on" } else { "off" },
+        settings::path().display()
+    );
     Ok(())
 }
 
@@ -294,7 +334,7 @@ fn run_preview() -> Result<()> {
     let scale = system_scale();
     let size = [monitor_width as f32 / scale, 104.0_f32];
     let position = [monitor_x as f32 / scale, monitor_y as f32 / scale + 56.0];
-    overlay::run(receiver, position, size)
+    overlay::run(receiver, position, size, Arc::new(AtomicBool::new(false)))
         .map_err(|error| anyhow::anyhow!("overlay failed: {error}"))
 }
 

@@ -1,4 +1,6 @@
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
@@ -16,20 +18,25 @@ const FULL_GATE_FALLBACK: Duration = Duration::from_millis(1000);
 const ACTIVE_INTERVAL: Duration = Duration::from_millis(350);
 const ACTIVE_HOLD: Duration = Duration::from_secs(10);
 const OVERLAY_GRACE: Duration = Duration::from_millis(1500);
+const READY_CHECK_PHASE: &str = "ReadyCheck";
 
 struct ChampionContext {
     shard: crate::data::ChampionShard,
 }
 
-pub fn spawn(sender: Sender<OverlayUpdate>, resources: PathBuf) {
+pub fn spawn(sender: Sender<OverlayUpdate>, resources: PathBuf, auto_accept: Arc<AtomicBool>) {
     std::thread::spawn(move || {
-        if let Err(error) = run(sender, resources) {
+        if let Err(error) = run(sender, resources, auto_accept) {
             logging::write(&format!("worker stopped: {error:#}"));
         }
     });
 }
 
-fn run(sender: Sender<OverlayUpdate>, resources: PathBuf) -> anyhow::Result<()> {
+fn run(
+    sender: Sender<OverlayUpdate>,
+    resources: PathBuf,
+    auto_accept: Arc<AtomicBool>,
+) -> anyhow::Result<()> {
     let data_dir = crate::data::data_dir();
     let mut table = crate::data::load_best(&resources, &data_dir)?;
     logging::write(&format!(
@@ -60,6 +67,8 @@ fn run(sender: Sender<OverlayUpdate>, resources: PathBuf) -> anyhow::Result<()> 
 
     let mut phase = String::new();
     let mut next_phase_check = Instant::now();
+    let mut ready_check_handled = false;
+    let mut ready_check_error_logged = false;
     let mut active_until = Instant::now();
     let mut last_complete: Option<Instant> = None;
     let mut shown = false;
@@ -89,9 +98,31 @@ fn run(sender: Sender<OverlayUpdate>, resources: PathBuf) -> anyhow::Result<()> 
                 Ok(current) => {
                     if current != phase {
                         logging::write(&format!("[lcu] phase -> {current}"));
+                        ready_check_handled = false;
+                        ready_check_error_logged = false;
                     }
                     phase = current;
                     announced_localhost_fallback = false;
+
+                    if phase == READY_CHECK_PHASE
+                        && auto_accept.load(Ordering::Relaxed)
+                        && !ready_check_handled
+                    {
+                        match lcu.accept_ready_check() {
+                            Ok(()) => {
+                                ready_check_handled = true;
+                                logging::write("[auto-accept] ready check accepted");
+                            }
+                            Err(error) => {
+                                if !ready_check_error_logged {
+                                    logging::write(&format!(
+                                        "[auto-accept] accept failed: {error:#}"
+                                    ));
+                                    ready_check_error_logged = true;
+                                }
+                            }
+                        }
+                    }
                 }
                 Err(error) => {
                     if !announced_localhost_fallback {

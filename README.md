@@ -14,6 +14,7 @@
 - 当前英雄识别 + 英雄专属 shard 推荐
 - 每张卡显示推荐分：必选 / 强 / 推荐 / 可选 / 冷门
 - 透明置顶、点击穿透、Alt+Tab 自动隐藏
+- 可选自动接受对局（默认关闭，只调用 LCU 的 ready-check accept）
 - 数据后台自动更新（SHA-256 校验，热切换）
 
 ## 使用
@@ -21,9 +22,24 @@
 1. 下载 `aramgg-lite-windows-x64.zip`
 2. 解压后双击 `aramgg-lite.exe`
 3. 进游戏，海克斯界面出现时浮窗自动显示
-4. 热键：`Ctrl+Alt+H` 显隐，`Ctrl+Alt+Q` 退出
+4. 热键：`Ctrl+Alt+H` 显隐，`Ctrl+Alt+A` 开关自动接受，`Ctrl+Alt+Q` 退出
 
 需要**无边框全屏**；独占全屏下 Windows 不允许其他窗口覆盖。
+
+### 自动接受对局
+
+默认关闭。按 `Ctrl+Alt+A` 开启一次即可，设置会保存到
+`%LOCALAPPDATA%\aramgg-lite\settings.json`，之后启动保持开启。
+也可以在命令行中设置：
+
+```powershell
+.\aramgg-lite.exe auto-accept on
+.\aramgg-lite.exe auto-accept off
+```
+
+环境变量 `ARAMGG_AUTO_ACCEPT=1/0` 可以临时覆盖本次运行的设置。
+该功能只调用客户端本地的 ready-check accept 接口，不注入游戏、不修改内存、
+不自动选人或操作对局；仍属于第三方自动化，是否使用请自行评估风险。
 
 ## 构建
 

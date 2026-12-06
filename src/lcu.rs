@@ -39,15 +39,11 @@ impl LcuClient {
 
     pub fn phase(&mut self) -> Result<String> {
         self.ensure_auth()?;
-        let auth = self.auth.as_ref().expect("auth was just loaded");
-        let url = format!(
-            "https://127.0.0.1:{}/lol-gameflow/v1/gameflow-phase",
-            auth.port
-        );
+        let (url, token) = self.endpoint("/lol-gameflow/v1/gameflow-phase");
         let response = self
             .http
             .get(url)
-            .basic_auth("riot", Some(auth.token.clone()))
+            .basic_auth("riot", Some(token))
             .send()
             .context("LCU gameflow request failed")?;
         if !response.status().is_success() {
@@ -57,6 +53,37 @@ impl LcuClient {
         }
         let text = response.text().context("failed to read LCU response")?;
         Ok(text.trim().trim_matches('"').to_string())
+    }
+
+    /// Accepts the current ready check. The endpoint only exists while the
+    /// client is in the `ReadyCheck` phase, so callers should gate on that.
+    pub fn accept_ready_check(&mut self) -> Result<()> {
+        self.ensure_auth()?;
+        let (url, token) = self.endpoint("/lol-matchmaking/v1/ready-check/accept");
+        let response = self
+            .http
+            .post(url)
+            .basic_auth("riot", Some(token))
+            .send()
+            .context("LCU ready-check accept request failed")?;
+        let status = response.status();
+        if !status.is_success() {
+            if status == reqwest::StatusCode::UNAUTHORIZED
+                || status == reqwest::StatusCode::FORBIDDEN
+            {
+                self.auth = None;
+            }
+            return Err(anyhow!("LCU ready-check accept returned {status}"));
+        }
+        Ok(())
+    }
+
+    fn endpoint(&self, path: &str) -> (String, String) {
+        let auth = self.auth.as_ref().expect("auth was just loaded");
+        (
+            format!("https://127.0.0.1:{}{path}", auth.port),
+            auth.token.clone(),
+        )
     }
 
     fn ensure_auth(&mut self) -> Result<()> {

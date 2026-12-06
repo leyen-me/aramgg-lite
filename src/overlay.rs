@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
@@ -66,13 +67,19 @@ pub struct OverlayApp {
     visibility_initialized: bool,
     manual_hidden: bool,
     last_region_key: String,
+    auto_accept: Arc<AtomicBool>,
     _hotkey_manager: Option<GlobalHotKeyManager>,
     quit_hotkey_id: Option<u32>,
     toggle_hotkey_id: Option<u32>,
+    auto_accept_hotkey_id: Option<u32>,
 }
 
 impl OverlayApp {
-    fn new(receiver: Receiver<OverlayUpdate>, context: &egui::Context) -> Self {
+    fn new(
+        receiver: Receiver<OverlayUpdate>,
+        context: &egui::Context,
+        auto_accept: Arc<AtomicBool>,
+    ) -> Self {
         install_cjk_font(context);
         let mut visuals = egui::Visuals::dark();
         visuals.panel_fill = egui::Color32::TRANSPARENT;
@@ -82,23 +89,31 @@ impl OverlayApp {
         let mut hotkey_manager = None;
         let mut quit_hotkey_id = None;
         let mut toggle_hotkey_id = None;
+        let mut auto_accept_hotkey_id = None;
         match GlobalHotKeyManager::new() {
             Ok(manager) => {
                 let quit = HotKey::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyQ);
                 let toggle = HotKey::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyH);
+                let auto_accept_hotkey =
+                    HotKey::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyA);
                 let quit_id = quit.id();
                 let toggle_id = toggle.id();
+                let auto_accept_id = auto_accept_hotkey.id();
                 let quit_ok = manager.register(quit).is_ok();
                 let toggle_ok = manager.register(toggle).is_ok();
+                let auto_accept_ok = manager.register(auto_accept_hotkey).is_ok();
                 if quit_ok {
                     quit_hotkey_id = Some(quit_id);
                 }
                 if toggle_ok {
                     toggle_hotkey_id = Some(toggle_id);
                 }
-                if !quit_ok || !toggle_ok {
+                if auto_accept_ok {
+                    auto_accept_hotkey_id = Some(auto_accept_id);
+                }
+                if !quit_ok || !toggle_ok || !auto_accept_ok {
                     crate::logging::write(
-                        "warning: could not register Ctrl+Alt+Q / Ctrl+Alt+H global hotkeys",
+                        "warning: could not register Ctrl+Alt+Q / Ctrl+Alt+H / Ctrl+Alt+A global hotkeys",
                     );
                 }
                 hotkey_manager = Some(manager);
@@ -121,9 +136,11 @@ impl OverlayApp {
             visibility_initialized: false,
             manual_hidden: false,
             last_region_key: String::new(),
+            auto_accept,
             _hotkey_manager: hotkey_manager,
             quit_hotkey_id,
             toggle_hotkey_id,
+            auto_accept_hotkey_id,
         }
     }
 }
@@ -150,6 +167,19 @@ impl eframe::App for OverlayApp {
             }
             if Some(event.id) == self.toggle_hotkey_id {
                 self.manual_hidden = !self.manual_hidden;
+            }
+            if Some(event.id) == self.auto_accept_hotkey_id {
+                let enabled = !self.auto_accept.load(Ordering::Relaxed);
+                self.auto_accept.store(enabled, Ordering::Relaxed);
+                crate::logging::write(&format!(
+                    "[auto-accept] {} (Ctrl+Alt+A)",
+                    if enabled { "enabled" } else { "disabled" }
+                ));
+                if let Err(error) = crate::settings::set_auto_accept(enabled) {
+                    crate::logging::write(&format!(
+                        "[auto-accept] failed to save settings: {error:#}"
+                    ));
+                }
             }
         }
 
@@ -602,6 +632,7 @@ pub fn run(
     receiver: Receiver<OverlayUpdate>,
     position: [f32; 2],
     size: [f32; 2],
+    auto_accept: Arc<AtomicBool>,
 ) -> eframe::Result {
     #[cfg(windows)]
     std::thread::spawn(|| {
@@ -634,7 +665,13 @@ pub fn run(
     eframe::run_native(
         "ARAMGG Lite",
         options,
-        Box::new(move |cc| Ok(Box::new(OverlayApp::new(receiver, &cc.egui_ctx)))),
+        Box::new(move |cc| {
+            Ok(Box::new(OverlayApp::new(
+                receiver,
+                &cc.egui_ctx,
+                auto_accept,
+            )))
+        }),
     )
 }
 
